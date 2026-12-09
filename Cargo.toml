@@ -7,7 +7,11 @@ repository = "https://github.com/renderdrx-cmd/saintmeter-native"
 publish = false
 
 [dependencies]
+cpal = "0.18.2"
 eframe = "0.38.0"
+image = "0.25.10"
+rfd = "0.18.0"
+symphonia = { version = "0.6.1", features = ["all"] }
 
 [profile.release]
 lto = true
