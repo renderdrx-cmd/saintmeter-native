@@ -1,0 +1,37 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: windows-x64
+          - os: macos-14
+            name: mac-arm64
+          - os: macos-13
+            name: mac-x64
+    runs-on: ${{ matrix.os }}
+    name: check ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: format
+        if: matrix.name == 'mac-arm64'
+        run: cargo fmt --check
+      - name: clippy
+        run: cargo clippy --all-targets
+      - name: test
+        run: cargo test
+      - name: build
+        run: cargo build --release
