@@ -14,10 +14,13 @@ jobs:
         include:
           - os: windows-latest
             name: windows-x64
+            target: ""
           - os: macos-14
             name: mac-arm64
-          - os: macos-13
+            target: aarch64-apple-darwin
+          - os: macos-14
             name: mac-x64
+            target: x86_64-apple-darwin
     runs-on: ${{ matrix.os }}
     name: check ${{ matrix.name }}
     steps:
@@ -25,6 +28,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
       - name: format
         if: matrix.name == 'mac-arm64'
@@ -33,5 +37,9 @@ jobs:
         run: cargo clippy --all-targets
       - name: test
         run: cargo test
-      - name: build
+      - name: build native
+        if: matrix.target == ''
         run: cargo build --release
+      - name: build both mac arches
+        if: matrix.target != ''
+        run: cargo build --release --target ${{ matrix.target }}
