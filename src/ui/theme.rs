@@ -17,6 +17,7 @@ pub const LINE_SOFT: Color32 = Color32::from_rgb(0x24, 0x24, 0x24);
 pub const LINE_INPUT: Color32 = Color32::from_rgb(0x3a, 0x3a, 0x3a);
 pub const WARN: Color32 = Color32::from_rgb(0xc9, 0xa2, 0x27);
 pub const WHITE: Color32 = Color32::from_rgb(0xff, 0xff, 0xff);
+pub const TEXT_GHOST_2: Color32 = Color32::from_rgb(0x5c, 0x5c, 0x5c);
 
 pub const TRACK_BRAND: f32 = 2.4;
 pub const TRACK_LABEL: f32 = 1.4;
@@ -32,6 +33,23 @@ pub fn apply(ctx: &egui::Context) {
         style.animation_time = 0.0;
         style.spacing.item_spacing = egui::vec2(0.0, 0.0);
         style.spacing.button_padding = egui::vec2(0.0, 0.0);
+        // tooltips: same gray box, thin line, no shadow, small text.
+        style.visuals.window_stroke = egui::Stroke::new(1.0, LINE);
+        style.visuals.window_corner_radius = egui::CornerRadius::same(2);
+        style.visuals.window_shadow = egui::epaint::Shadow::NONE;
+        style.visuals.popup_shadow = egui::epaint::Shadow::NONE;
+        style.interaction.tooltip_delay = 0.35;
+    });
+}
+
+/// a small gray tip: the button name and its key.
+pub fn tip(resp: egui::Response, name: &str, key: Option<&str>) {
+    resp.on_hover_ui(|ui| {
+        let text = match key {
+            Some(key) => format!("{name}  {key}"),
+            None => name.to_string(),
+        };
+        ui.label(egui::RichText::new(text).size(10.0).color(TEXT_SOFT));
     });
 }
 
