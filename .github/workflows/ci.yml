@@ -30,8 +30,12 @@ jobs:
           components: rustfmt, clippy
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
-      - uses: FedericoCarboni/setup-ffmpeg@v3
-        id: ffmpeg
+      - name: ffmpeg on mac
+        if: runner.os == 'macOS'
+        run: brew install ffmpeg
+      - name: ffmpeg on windows
+        if: runner.os == 'Windows'
+        run: choco install ffmpeg -y --no-progress
       - name: format
         if: matrix.name == 'mac-arm64'
         run: cargo fmt --check
