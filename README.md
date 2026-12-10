@@ -1,7 +1,30 @@
 # saintmeter native
 
-saintmeter as a fully native app. rust and egui, no webview, no browser engine.
-mac and windows. your audio files never leave the device.
+## download
+
+version 0.1.0, windows and mac.
+
+- [saintmeter-0.1.0-windows-x64.exe](https://github.com/renderdrx-cmd/saintmeter-native/releases/latest) - the app itself, one file, nothing to install.
+- [saintmeter-0.1.0-windows-x64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/latest) - the same exe in a zip.
+- [saintmeter-0.1.0-macos-arm64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/latest) - holds `saintmeter.app` for apple silicon, drag it to applications.
+- [saintmeter-0.1.0-macos-x64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/latest) - the same app for intel macs.
+
+the build is not notarized: on mac, right click the app and choose open the first time.
+
+## what it is
+
+- free and fully open source
+- nothing is uploaded: the audio file stays on your device and is never sent anywhere
+- no account, no sign-up, no tracking
+- feedback goes straight to the maker by email: renderdrx@gmail.com
+
+## build from source
+
+```sh
+cargo build --release
+```
+
+the app is rust and egui, no webview, no browser engine. mac and windows.
 
 the old tauri app stays in `saintmeter-desktop`. this is a separate app with its
 own bundle id, so both can be installed at the same time.
@@ -10,12 +33,6 @@ own bundle id, so both can be installed at the same time.
 
 ```sh
 cargo run
-```
-
-## build
-
-```sh
-cargo build --release
 ```
 
 release builds are made by github actions for windows x64, mac apple silicon
@@ -30,7 +47,7 @@ and mac intel.
 - reference track with the difference to the main track
 - streaming changes per service
 - playback with the space bar
-- settings: theme, tooltips, tray, dock, reset, uninstall, updates
+- settings: theme, tooltips, updates, report, uninstall
 - history of the last measurements, kept between starts
 
 ## measure
@@ -45,11 +62,14 @@ true peak differ by more than 0.1.
 src/main.rs          window and start
 src/app.rs           state and layout
 src/model.rs         genres, services, verdict
-src/ui/              theme, header, tabs, views, chart, footer
+src/ui/              theme
 src/audio/           decode and playback
 src/loudness/        k-weighting, gating, true peak
-src/platform/        paths, tray, dock, uninstall
-src/update/          check, download, install
+src/settings.rs      settings file
+src/history.rs       the last readings
+src/update.rs        the update check
+src/report.rs        report mail and links
+assets/              the gear and the app icon
 ```
 
 ## license
