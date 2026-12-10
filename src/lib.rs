@@ -3,5 +3,7 @@ pub mod audio;
 pub mod history;
 pub mod loudness;
 pub mod model;
+pub mod report;
 pub mod settings;
 pub mod ui;
+pub mod update;

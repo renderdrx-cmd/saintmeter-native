@@ -86,6 +86,29 @@ pub fn read(path: &Path) -> Settings {
     settings
 }
 
+/// delete the settings file, the history file and then the folder itself.
+/// nothing outside the app data folder is touched.
+pub fn remove() -> bool {
+    match dir() {
+        Some(dir) => remove_at(&dir),
+        None => false,
+    }
+}
+
+/// the same, for a given folder. the folder goes only when it is empty, so a
+/// file that is not ours stops it.
+pub fn remove_at(dir: &Path) -> bool {
+    let mut ok = true;
+    for name in [FILE, crate::history::FILE] {
+        let path = dir.join(name);
+        if path.exists() && std::fs::remove_file(&path).is_err() {
+            ok = false;
+        }
+    }
+    let _ = std::fs::remove_dir(dir);
+    ok
+}
+
 pub fn write(path: &Path, settings: &Settings) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -141,6 +164,31 @@ mod tests {
         assert_eq!(settings.theme, Theme::Dark);
         assert!(!settings.tooltips);
         std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn uninstall_takes_our_two_files_and_no_more() {
+        let mut dir = std::env::temp_dir();
+        dir.push(format!("saintmeter-uninstall-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let settings = dir.join(FILE);
+        let history = dir.join(crate::history::FILE);
+        std::fs::write(&settings, "genre = 3\n").unwrap();
+        std::fs::write(&history, "a\tb\t1\t2\t3\tc.wav\n").unwrap();
+        assert!(remove_at(&dir));
+        assert!(!settings.exists());
+        assert!(!history.exists());
+        // an empty folder goes too.
+        assert!(!dir.exists());
+
+        // a file that is not ours stays, and so does the folder.
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(FILE), "genre = 1\n").unwrap();
+        std::fs::write(dir.join("keep.txt"), "mine").unwrap();
+        remove_at(&dir);
+        assert!(!dir.join(FILE).exists());
+        assert!(dir.join("keep.txt").exists());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

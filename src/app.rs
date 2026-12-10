@@ -3,15 +3,17 @@
 
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::audio::{self, Player, Track};
 use crate::history;
 use crate::loudness::{Analysis, Meter};
 use crate::model::{GENRES, SERVICES, Verdict, service_text};
+use crate::report;
 use crate::settings::{self, Settings};
 use crate::ui::theme::{self, Theme};
-use eframe::egui::{self, CursorIcon, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2};
+use crate::update::{self, Update};
+use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2};
 
 /// the bar axis in the basic view, in lufs. every genre target and its band
 /// sit inside.
@@ -34,10 +36,17 @@ const LIST_ROW: f32 = 18.0;
 const LIST_W: f32 = 200.0;
 const LIST_FONT: f32 = 11.0;
 
-/// the settings panel under the gear.
-const PANEL_W: f32 = 240.0;
-const PANEL_H: f32 = 132.0;
+/// the settings panel under the gear, and the thin lines between its groups.
+const PANEL_W: f32 = 250.0;
+const PANEL_H: f32 = 258.0;
 const PANEL_PAD: f32 = 14.0;
+const RULE_1: f32 = 98.0;
+const RULE_2: f32 = 152.0;
+const RULE_3: f32 = 210.0;
+
+/// how long the app shows a line before it acts on it.
+const LEAVE_AFTER: Duration = Duration::from_secs(3);
+const NOTICE_AFTER: Duration = Duration::from_secs(4);
 
 /// the history list: one thin row per reading, and the room the fixed part
 /// under the loudness line takes.
@@ -113,6 +122,16 @@ pub struct App {
     history: Vec<history::Entry>,
     /// the palette in use, so a change of the os theme is noticed.
     dark: bool,
+    /// the last answer of the update check, and its thread while it runs.
+    update: Update,
+    update_rx: Option<Receiver<Update>>,
+    /// the uninstall question is open.
+    asking: bool,
+    /// set once the settings and history are gone: the app shows one line and
+    /// then leaves.
+    gone: Option<Instant>,
+    /// set when a mail app could not be opened, so one line says so.
+    mail_failed: Option<Instant>,
     /// the numbers on screen. none until a track is measured.
     live: Option<Analysis>,
     /// the track time the numbers were read at.
@@ -127,7 +146,7 @@ impl App {
         theme::set(settings.theme, dark);
         theme::set_tooltips(settings.tooltips);
         theme::apply(&cc.egui_ctx, dark);
-        Self {
+        let mut app = Self {
             tab: Tab::Basic,
             main: Loaded::default(),
             reference: Loaded::default(),
@@ -141,13 +160,58 @@ impl App {
             settings_open: false,
             history: history::load(),
             dark,
+            update: Update::Checking,
+            update_rx: None,
+            asking: false,
+            gone: None,
+            mail_failed: None,
             live: None,
             live_at: 0.0,
+        };
+        // the meter never waits for this: it asks on its own thread.
+        app.start_update();
+        app
+    }
+
+    /// ask github once, on a thread, and keep the window drawing meanwhile.
+    fn start_update(&mut self) {
+        self.update = Update::Checking;
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(update::check());
+        });
+        self.update_rx = Some(rx);
+    }
+
+    fn poll_update(&mut self, ctx: &egui::Context) {
+        let Some(rx) = self.update_rx.as_ref() else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(result) => {
+                self.update = result;
+                self.update_rx = None;
+            }
+            Err(TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(200)),
+            Err(TryRecvError::Disconnected) => {
+                self.update = Update::Failed;
+                self.update_rx = None;
+            }
+        }
+    }
+
+    /// the settings file is written only while the app is still installed.
+    fn save_settings(&self) {
+        if self.gone.is_none() {
+            settings::save(&self.settings);
         }
     }
 
     /// keep one reading, newest first, in the app data folder.
     fn remember(&mut self, name: &str, analysis: Analysis) {
+        if self.gone.is_some() {
+            return;
+        }
         history::push(history::Entry {
             name: name.to_string(),
             genre: GENRES
@@ -168,7 +232,7 @@ impl App {
         self.dark = dark;
         theme::set(theme, dark);
         theme::apply(ctx, dark);
-        settings::save(&self.settings);
+        self.save_settings();
     }
 
     /// read the file in a thread so the window keeps drawing.
@@ -284,7 +348,35 @@ impl eframe::App for App {
         painter.rect_filled(full, egui::CornerRadius::ZERO, c.bg);
 
         self.poll_pending(ui.ctx());
+        self.poll_update(ui.ctx());
         self.tick_live(ui.ctx());
+
+        // after an uninstall the window shows one line, then leaves.
+        if let Some(at) = self.gone {
+            theme::centered(
+                &painter,
+                full.center().x,
+                full.center().y,
+                REMOVE_LINE,
+                12.0,
+                c.text_dim,
+            );
+            if at.elapsed() > LEAVE_AFTER {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            } else {
+                ui.ctx().request_repaint_after(Duration::from_millis(100));
+            }
+            return;
+        }
+
+        // a notice about a mail app fades on its own.
+        if let Some(at) = self.mail_failed {
+            if at.elapsed() > NOTICE_AFTER {
+                self.mail_failed = None;
+            } else {
+                ui.ctx().request_repaint_after(Duration::from_millis(200));
+            }
+        }
 
         // system follows the os, also while the app runs.
         if self.settings.theme == Theme::System {
@@ -345,6 +437,14 @@ impl eframe::App for App {
     }
 }
 
+/// what to do with the binary once the data is gone.
+#[cfg(target_os = "windows")]
+const REMOVE_LINE: &str = "remove the app: delete saintmeter.exe";
+#[cfg(target_os = "macos")]
+const REMOVE_LINE: &str = "remove the app: drag saintmeter to the bin";
+#[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+const REMOVE_LINE: &str = "remove the app: delete the binary";
+
 /// the gear sits in the top right corner, and the settings panel under it.
 fn gear_rect(full: Rect) -> Rect {
     Rect::from_min_size(
@@ -359,18 +459,6 @@ fn dark_for(ctx: &egui::Context, theme: Theme) -> bool {
         Theme::Dark => true,
         Theme::Light => false,
         Theme::System => ctx.system_theme() != Some(egui::Theme::Light),
-    }
-}
-
-/// the platform this copy was built for.
-fn build() -> &'static str {
-    match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("windows", "x86_64") => "windows x64",
-        ("windows", "aarch64") => "windows arm64",
-        ("macos", "aarch64") => "mac arm64",
-        ("macos", "x86_64") => "mac intel",
-        ("linux", _) => "linux",
-        _ => "unknown build",
     }
 }
 
@@ -775,7 +863,7 @@ impl App {
             self.genre = i;
             self.genre_open = false;
             self.settings.genre = i;
-            settings::save(&self.settings);
+            self.save_settings();
             return;
         }
         let click = ui.ctx().input(|i| i.pointer.any_click());
@@ -790,8 +878,8 @@ impl App {
         }
     }
 
-    /// the settings, as a small panel under the gear: theme, tooltips, and the
-    /// version at the bottom.
+    /// the settings, as a small panel under the gear: theme, tooltips, the
+    /// update row, report and feedback, then uninstall.
     fn settings_panel(&mut self, ui: &mut egui::Ui, full: Rect) {
         let c = theme::c();
         let gear = gear_rect(full);
@@ -799,97 +887,147 @@ impl App {
             Pos2::new(gear.right() - PANEL_W, gear.bottom() + 16.0),
             Vec2::new(PANEL_W, PANEL_H),
         );
-        let mut picked_theme = None;
-        let mut picked_tips = None;
         let current = self.settings.theme;
         let tips = self.settings.tooltips;
-        let version = format!("v{} \u{00b7} {}", env!("CARGO_PKG_VERSION"), build());
+        let asking = self.asking;
+        // one small line for the answer of the last action: the update, or a
+        // mail that did not open.
+        let (line, release) = match self.mail_failed {
+            Some(_) => ("could not open mail app".to_string(), None),
+            None => (self.update.text(), self.update.url().map(str::to_string)),
+        };
+        let version = format!(
+            "v{} \u{00b7} {}",
+            env!("CARGO_PKG_VERSION"),
+            env!("SAINTMETER_BUILD")
+        );
+        let mut picked_theme = None;
+        let mut picked_tips = None;
+        let mut click = PanelClick::None;
         egui::Area::new(egui::Id::unique("settings panel"))
             .order(egui::Order::Foreground)
             .fixed_pos(rect.min)
             .show(ui.ctx(), |ui| {
                 let (area, _) = ui.allocate_exact_size(rect.size(), Sense::hover());
-                // an own painter, so the choices can still take the mouse.
+                // an own painter, so the rows can still take the mouse.
                 let p = ui.painter().clone();
                 p.rect_filled(area, egui::CornerRadius::ZERO, c.bg_bar);
-                let s = Stroke::new(1.0, c.line_input);
-                p.line_segment([area.left_top(), area.right_top()], s);
-                p.line_segment([area.right_top(), area.right_bottom()], s);
-                p.line_segment([area.right_bottom(), area.left_bottom()], s);
-                p.line_segment([area.left_bottom(), area.left_top()], s);
+                let border = Stroke::new(1.0, c.line_input);
+                p.line_segment([area.left_top(), area.right_top()], border);
+                p.line_segment([area.right_top(), area.right_bottom()], border);
+                p.line_segment([area.right_bottom(), area.left_bottom()], border);
+                p.line_segment([area.left_bottom(), area.left_top()], border);
 
-                // theme, then tooltips: one small label and its choices.
-                let row = |label: &str, y: f32| {
+                let left = area.left() + PANEL_PAD;
+                let right = area.right() - PANEL_PAD;
+                let y = |dy: f32| area.top() + dy;
+                let rule = Stroke::new(1.0, c.line_soft);
+                for dy in [RULE_1, RULE_2, RULE_3] {
+                    p.line_segment([Pos2::new(left, y(dy)), Pos2::new(right, y(dy))], rule);
+                }
+
+                // theme and tooltips: one small label and its choices.
+                for (label, dy) in [("theme", 14.0), ("tooltips", 58.0)] {
                     theme::tracked(
                         &p,
-                        Pos2::new(area.left() + PANEL_PAD, area.top() + y),
+                        Pos2::new(left, y(dy)),
                         label,
                         9.0,
                         c.text_faint,
                         theme::TRACK_LABEL,
                     );
-                };
-                row("theme", 14.0);
-                row("tooltips", 62.0);
-
-                let choose = |ui: &mut egui::Ui,
-                              x: f32,
-                              y: f32,
-                              names: &[(&str, bool)],
-                              picked: &mut Option<usize>| {
-                    let mut at = x;
-                    for (i, (name, on)) in names.iter().enumerate() {
-                        let w = theme::text_width(&p, name, 11.0);
-                        // 3px of slack each side: close, but the choices of one
-                        // row never overlap.
-                        let hit = Rect::from_min_size(
-                            Pos2::new(at - 3.0, area.top() + y - 5.0),
-                            Vec2::new(w + 6.0, 21.0),
-                        );
-                        let resp = ui.interact(
-                            hit,
-                            ui.scope_id().with(("pick", y as i32, i)),
-                            Sense::click(),
-                        );
-                        let color = if *on {
-                            c.text
-                        } else if resp.hovered() {
-                            c.text_soft
-                        } else {
-                            c.text_muted
-                        };
-                        theme::text(&p, Pos2::new(at, area.top() + y), name, 11.0, color);
-                        if resp.hovered() {
-                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                        }
-                        if resp.clicked() {
-                            *picked = Some(i);
-                        }
-                        at += w + 18.0;
-                    }
-                };
-
+                }
                 let themes = [Theme::Dark, Theme::Light, Theme::System];
                 let names: Vec<(&str, bool)> =
                     themes.iter().map(|t| (t.name(), *t == current)).collect();
-                choose(ui, area.left() + PANEL_PAD, 30.0, &names, &mut picked_theme);
+                choose(ui, &p, area, left, 30.0, &names, &mut picked_theme);
                 let tips_on = [("off", !tips), ("on", tips)];
-                choose(
-                    ui,
-                    area.left() + PANEL_PAD,
-                    78.0,
-                    &tips_on,
-                    &mut picked_tips,
-                );
+                choose(ui, &p, area, left, 74.0, &tips_on, &mut picked_tips);
 
-                theme::text(
-                    &p,
-                    Pos2::new(area.left() + PANEL_PAD, area.bottom() - 22.0),
-                    &version,
-                    9.0,
-                    c.text_ghost,
-                );
+                // the rows that act, one per line.
+                if row(ui, &p, area, left, 108.0, "check for updates", c.text_dim) {
+                    click = PanelClick::Check;
+                }
+                // the answer, small, under that row.
+                theme::text(&p, Pos2::new(left, y(130.0)), &line, 10.0, c.text_faint);
+                if let Some(url) = &release {
+                    let w = theme::text_width(&p, "open", 10.0);
+                    let hit = Rect::from_min_size(
+                        Pos2::new(right - w - 3.0, y(126.0)),
+                        Vec2::new(w + 6.0, 18.0),
+                    );
+                    let resp = ui.interact(hit, ui.scope_id().with("open release"), Sense::click());
+                    let color = if resp.hovered() { c.text } else { c.text_dim };
+                    theme::text(&p, Pos2::new(right - w, y(130.0)), "open", 10.0, color);
+                    p.line_segment(
+                        [Pos2::new(right - w, y(140.0)), Pos2::new(right, y(140.0))],
+                        Stroke::new(1.0, c.line_input),
+                    );
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if resp.clicked() {
+                        click = PanelClick::Open(url.clone());
+                    }
+                }
+
+                if row(ui, &p, area, left, 164.0, "report", c.text_dim) {
+                    click = PanelClick::Report;
+                }
+                if row(ui, &p, area, left, 186.0, "feedback", c.text_dim) {
+                    click = PanelClick::Feedback;
+                }
+
+                // uninstall is quiet, and it asks first. cancel is the default:
+                // it reads first and in the brighter color.
+                if asking {
+                    let yes_w = theme::text_width(&p, "yes", 11.0);
+                    let cancel_w = theme::text_width(&p, "cancel", 11.0);
+                    let yes_x = right - yes_w;
+                    let cancel_x = yes_x - 16.0 - cancel_w;
+                    let room = cancel_x - left - 14.0;
+                    let question = theme::fit(&p, "remove settings and history?", 10.0, room);
+                    theme::text(&p, Pos2::new(left, y(221.0)), &question, 10.0, c.text_faint);
+                    if row(ui, &p, area, cancel_x, 220.0, "cancel", c.text) {
+                        click = PanelClick::Cancel;
+                    }
+                    if row(ui, &p, area, yes_x, 220.0, "yes", c.text_muted) {
+                        click = PanelClick::Yes;
+                    }
+                } else if row(ui, &p, area, left, 220.0, "uninstall", c.text_muted) {
+                    click = PanelClick::AskUninstall;
+                }
+
+                theme::text(&p, Pos2::new(left, y(242.0)), &version, 9.0, c.text_ghost);
             });
+
+        match click {
+            PanelClick::Check => self.start_update(),
+            PanelClick::Open(url) => {
+                report::open_url(&url);
+            }
+            PanelClick::Report => {
+                let track = self.main.track.as_ref().map(|t| t.name.clone());
+                let sent = report::mail(
+                    "saintmeter report",
+                    &report::body(self.settings.theme.name(), track.as_deref()),
+                );
+                self.mail_failed = (!sent).then(Instant::now);
+            }
+            PanelClick::Feedback => {
+                let sent = report::mail("saintmeter feedback", "");
+                self.mail_failed = (!sent).then(Instant::now);
+            }
+            PanelClick::AskUninstall => self.asking = true,
+            PanelClick::Cancel => self.asking = false,
+            PanelClick::Yes => {
+                settings::remove();
+                self.asking = false;
+                self.settings_open = false;
+                self.gone = Some(Instant::now());
+            }
+            PanelClick::None => {}
+        }
         if let Some(i) = picked_theme {
             let theme = [Theme::Dark, Theme::Light, Theme::System][i];
             let dark = dark_for(ui.ctx(), theme);
@@ -898,7 +1036,7 @@ impl App {
         if let Some(i) = picked_tips {
             self.settings.tooltips = i == 1;
             theme::set_tooltips(self.settings.tooltips);
-            settings::save(&self.settings);
+            self.save_settings();
         }
         let click = ui.ctx().input(|i| i.pointer.any_click());
         let inside = ui
@@ -909,6 +1047,7 @@ impl App {
         let escape = ui.ctx().input(|i| i.key_pressed(egui::Key::Escape));
         if escape || (click && !inside) {
             self.settings_open = false;
+            self.asking = false;
         }
     }
 
@@ -1376,6 +1515,85 @@ impl App {
 }
 
 /// one decimal, or an en dash when there is nothing to show.
+/// one thing the settings panel can ask for.
+enum PanelClick {
+    None,
+    Check,
+    Open(String),
+    Report,
+    Feedback,
+    AskUninstall,
+    Cancel,
+    Yes,
+}
+
+/// one row of choices: the current one in the bright color, the rest muted.
+fn choose(
+    ui: &mut egui::Ui,
+    p: &egui::Painter,
+    area: Rect,
+    x: f32,
+    y: f32,
+    names: &[(&str, bool)],
+    picked: &mut Option<usize>,
+) {
+    let c = theme::c();
+    let mut at = x;
+    for (i, (name, on)) in names.iter().enumerate() {
+        let w = theme::text_width(p, name, 11.0);
+        // 3px of slack each side: close, but two choices never overlap.
+        let hit = Rect::from_min_size(
+            Pos2::new(at - 3.0, area.top() + y - 5.0),
+            Vec2::new(w + 6.0, 21.0),
+        );
+        let resp = ui.interact(
+            hit,
+            ui.scope_id().with(("pick", y as i32, i)),
+            Sense::click(),
+        );
+        let color = if *on {
+            c.text
+        } else if resp.hovered() {
+            c.text_soft
+        } else {
+            c.text_muted
+        };
+        theme::text(p, Pos2::new(at, area.top() + y), name, 11.0, color);
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if resp.clicked() {
+            *picked = Some(i);
+        }
+        at += w + 18.0;
+    }
+}
+
+/// one row that acts. true on a click.
+fn row(
+    ui: &mut egui::Ui,
+    p: &egui::Painter,
+    area: Rect,
+    x: f32,
+    y: f32,
+    label: &str,
+    color: Color32,
+) -> bool {
+    let c = theme::c();
+    let w = theme::text_width(p, label, 11.0);
+    let hit = Rect::from_min_size(
+        Pos2::new(x - 3.0, area.top() + y - 4.0),
+        Vec2::new(w + 6.0, 20.0),
+    );
+    let resp = ui.interact(hit, ui.scope_id().with(("row", label)), Sense::click());
+    let color = if resp.hovered() { c.text } else { color };
+    theme::text(p, Pos2::new(x, area.top() + y), label, 11.0, color);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    resp.clicked()
+}
+
 fn fmt_db(v: f64) -> String {
     if v.is_finite() {
         format!("{v:.1}")
