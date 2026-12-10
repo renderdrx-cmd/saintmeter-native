@@ -1,40 +1,155 @@
-// colors, type sizes and text helpers. dark now, light comes with settings.
-#![allow(dead_code)] // the palette and the dash helper are used as the views land
+// colors, type sizes and text helpers. dark and light share one layout: only
+// the palette changes, nothing else.
+
+use std::sync::RwLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use eframe::egui::{self, Align2, Color32, FontId, Painter, Pos2};
 
-pub const BG: Color32 = Color32::from_rgb(0x19, 0x19, 0x19);
-pub const BG_BAR: Color32 = Color32::from_rgb(0x14, 0x14, 0x14);
-pub const TEXT: Color32 = Color32::from_rgb(0xe9, 0xe9, 0xe9);
-pub const TEXT_SOFT: Color32 = Color32::from_rgb(0xc4, 0xc4, 0xc4);
-pub const TEXT_DIM: Color32 = Color32::from_rgb(0x8d, 0x8d, 0x8d);
-pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x6f, 0x6f, 0x6f);
-pub const TEXT_BRAND: Color32 = Color32::from_rgb(0x7d, 0x7d, 0x7d);
-pub const TEXT_FAINT: Color32 = Color32::from_rgb(0x5f, 0x5f, 0x5f);
-pub const TEXT_GHOST: Color32 = Color32::from_rgb(0x4f, 0x4f, 0x4f);
-pub const LINE: Color32 = Color32::from_rgb(0x2c, 0x2c, 0x2c);
-pub const LINE_SOFT: Color32 = Color32::from_rgb(0x24, 0x24, 0x24);
-pub const LINE_INPUT: Color32 = Color32::from_rgb(0x3a, 0x3a, 0x3a);
-pub const WARN: Color32 = Color32::from_rgb(0xc9, 0xa2, 0x27);
-pub const WHITE: Color32 = Color32::from_rgb(0xff, 0xff, 0xff);
-pub const TEXT_GHOST_2: Color32 = Color32::from_rgb(0x5c, 0x5c, 0x5c);
+/// one palette for every gray the window uses.
+#[derive(Copy, Clone, Debug)]
+pub struct Palette {
+    pub bg: Color32,
+    pub bg_bar: Color32,
+    pub text: Color32,
+    pub text_soft: Color32,
+    pub text_dim: Color32,
+    pub text_muted: Color32,
+    pub text_brand: Color32,
+    pub text_faint: Color32,
+    pub text_ghost: Color32,
+    pub text_ghost_2: Color32,
+    pub line: Color32,
+    pub line_soft: Color32,
+    pub line_input: Color32,
+    pub warn: Color32,
+    /// the strongest contrast against the background: white on dark, black on
+    /// light.
+    pub white: Color32,
+}
+
+const DARK: Palette = Palette {
+    bg: Color32::from_rgb(0x19, 0x19, 0x19),
+    bg_bar: Color32::from_rgb(0x14, 0x14, 0x14),
+    text: Color32::from_rgb(0xe9, 0xe9, 0xe9),
+    text_soft: Color32::from_rgb(0xc4, 0xc4, 0xc4),
+    text_dim: Color32::from_rgb(0x8d, 0x8d, 0x8d),
+    text_muted: Color32::from_rgb(0x6f, 0x6f, 0x6f),
+    text_brand: Color32::from_rgb(0x7d, 0x7d, 0x7d),
+    text_faint: Color32::from_rgb(0x5f, 0x5f, 0x5f),
+    text_ghost: Color32::from_rgb(0x4f, 0x4f, 0x4f),
+    text_ghost_2: Color32::from_rgb(0x5c, 0x5c, 0x5c),
+    line: Color32::from_rgb(0x2c, 0x2c, 0x2c),
+    line_soft: Color32::from_rgb(0x24, 0x24, 0x24),
+    line_input: Color32::from_rgb(0x3a, 0x3a, 0x3a),
+    warn: Color32::from_rgb(0xc9, 0xa2, 0x27),
+    white: Color32::from_rgb(0xff, 0xff, 0xff),
+};
+
+const LIGHT: Palette = Palette {
+    bg: Color32::from_rgb(0xf5, 0xf5, 0xf5),
+    bg_bar: Color32::from_rgb(0xeb, 0xeb, 0xeb),
+    text: Color32::from_rgb(0x1b, 0x1b, 0x1b),
+    text_soft: Color32::from_rgb(0x2e, 0x2e, 0x2e),
+    text_dim: Color32::from_rgb(0x4c, 0x4c, 0x4c),
+    text_muted: Color32::from_rgb(0x60, 0x60, 0x60),
+    text_brand: Color32::from_rgb(0x6b, 0x6b, 0x6b),
+    text_faint: Color32::from_rgb(0x86, 0x86, 0x86),
+    text_ghost: Color32::from_rgb(0x9c, 0x9c, 0x9c),
+    text_ghost_2: Color32::from_rgb(0x8c, 0x8c, 0x8c),
+    line: Color32::from_rgb(0xd4, 0xd4, 0xd4),
+    line_soft: Color32::from_rgb(0xe4, 0xe4, 0xe4),
+    line_input: Color32::from_rgb(0xc2, 0xc2, 0xc2),
+    warn: Color32::from_rgb(0x8f, 0x6f, 0x0a),
+    white: Color32::from_rgb(0x00, 0x00, 0x00),
+};
+
+/// what the user picked. system follows the os.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum Theme {
+    #[default]
+    Dark,
+    Light,
+    System,
+}
+
+impl Theme {
+    pub fn name(self) -> &'static str {
+        match self {
+            Theme::Dark => "dark",
+            Theme::Light => "light",
+            Theme::System => "system",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Theme> {
+        match name {
+            "dark" => Some(Theme::Dark),
+            "light" => Some(Theme::Light),
+            "system" => Some(Theme::System),
+            _ => None,
+        }
+    }
+}
+
+static PALETTE: RwLock<Palette> = RwLock::new(DARK);
+static TOOLTIPS: AtomicBool = AtomicBool::new(false);
+
+/// the colors in use. one copy per draw call, not per color.
+pub fn c() -> Palette {
+    match PALETTE.read() {
+        Ok(palette) => *palette,
+        Err(poisoned) => *poisoned.into_inner(),
+    }
+}
+
+/// make a theme current. `dark` is the os choice, used by `system`.
+pub fn set(theme: Theme, dark: bool) {
+    let palette = match theme {
+        Theme::Dark => DARK,
+        Theme::Light => LIGHT,
+        Theme::System => {
+            if dark {
+                DARK
+            } else {
+                LIGHT
+            }
+        }
+    };
+    if let Ok(mut current) = PALETTE.write() {
+        *current = palette;
+    }
+}
+
+pub fn set_tooltips(on: bool) {
+    TOOLTIPS.store(on, Ordering::Relaxed);
+}
 
 pub const TRACK_BRAND: f32 = 2.4;
 pub const TRACK_LABEL: f32 = 1.4;
 pub const TRACK_TAB: f32 = 0.7;
 
-pub fn apply(ctx: &egui::Context) {
-    ctx.set_theme(egui::Theme::Dark);
+pub fn apply(ctx: &egui::Context, dark: bool) {
+    let p = c();
+    ctx.set_theme(if dark {
+        egui::Theme::Dark
+    } else {
+        egui::Theme::Light
+    });
     ctx.all_styles_mut(|style| {
-        style.visuals = egui::Visuals::dark();
-        style.visuals.panel_fill = BG;
-        style.visuals.window_fill = BG;
-        style.visuals.override_text_color = Some(TEXT);
+        style.visuals = if dark {
+            egui::Visuals::dark()
+        } else {
+            egui::Visuals::light()
+        };
+        style.visuals.panel_fill = p.bg;
+        style.visuals.window_fill = p.bg;
+        style.visuals.override_text_color = Some(p.text);
         style.animation_time = 0.0;
         style.spacing.item_spacing = egui::vec2(0.0, 0.0);
         style.spacing.button_padding = egui::vec2(0.0, 0.0);
         // tooltips: same gray box, thin line, no shadow, small text.
-        style.visuals.window_stroke = egui::Stroke::new(1.0, LINE);
+        style.visuals.window_stroke = egui::Stroke::new(1.0, p.line);
         style.visuals.window_corner_radius = egui::CornerRadius::same(2);
         style.visuals.window_shadow = egui::epaint::Shadow::NONE;
         style.visuals.popup_shadow = egui::epaint::Shadow::NONE;
@@ -42,14 +157,18 @@ pub fn apply(ctx: &egui::Context) {
     });
 }
 
-/// a small gray tip: the button name and its key.
+/// a small gray tip: the button name and its key. only when the setting is on.
 pub fn tip(resp: egui::Response, name: &str, key: Option<&str>) {
+    if !TOOLTIPS.load(Ordering::Relaxed) {
+        return;
+    }
+    let p = c();
     resp.on_hover_ui(|ui| {
         let text = match key {
             Some(key) => format!("{name}  {key}"),
             None => name.to_string(),
         };
-        ui.label(egui::RichText::new(text).size(10.0).color(TEXT_SOFT));
+        ui.label(egui::RichText::new(text).size(10.0).color(p.text_soft));
     });
 }
 

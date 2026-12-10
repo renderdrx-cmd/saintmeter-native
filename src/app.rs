@@ -6,10 +6,11 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::Duration;
 
 use crate::audio::{self, Player, Track};
+use crate::history;
 use crate::loudness::{Analysis, Meter};
 use crate::model::{GENRES, SERVICES, Verdict, service_text};
-use crate::settings;
-use crate::ui::theme;
+use crate::settings::{self, Settings};
+use crate::ui::theme::{self, Theme};
 use eframe::egui::{self, CursorIcon, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2};
 
 /// the bar axis in the basic view, in lufs. every genre target and its band
@@ -32,6 +33,17 @@ const BLOCK: f32 = 148.0;
 const LIST_ROW: f32 = 18.0;
 const LIST_W: f32 = 200.0;
 const LIST_FONT: f32 = 11.0;
+
+/// the settings panel under the gear.
+const PANEL_W: f32 = 240.0;
+const PANEL_H: f32 = 132.0;
+const PANEL_PAD: f32 = 14.0;
+
+/// the history list: one thin row per reading, and the room the fixed part
+/// under the loudness line takes.
+const HIST_ROW: f32 = 17.0;
+const HIST_FIXED: f32 = 238.0;
+const CHART_MIN_H: f32 = 150.0;
 
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum Tab {
@@ -94,6 +106,13 @@ pub struct App {
     gear: Option<TextureHandle>,
     genre: usize,
     genre_open: bool,
+    /// what the app keeps between starts: genre, theme, tooltips.
+    settings: Settings,
+    settings_open: bool,
+    /// the last readings, newest first.
+    history: Vec<history::Entry>,
+    /// the palette in use, so a change of the os theme is noticed.
+    dark: bool,
     /// the numbers on screen. none until a track is measured.
     live: Option<Analysis>,
     /// the track time the numbers were read at.
@@ -102,7 +121,12 @@ pub struct App {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        theme::apply(&cc.egui_ctx);
+        let mut settings = settings::load();
+        settings.genre = settings.genre.min(GENRES.len() - 1);
+        let dark = dark_for(&cc.egui_ctx, settings.theme);
+        theme::set(settings.theme, dark);
+        theme::set_tooltips(settings.tooltips);
+        theme::apply(&cc.egui_ctx, dark);
         Self {
             tab: Tab::Basic,
             main: Loaded::default(),
@@ -111,13 +135,40 @@ impl App {
             pending: Vec::new(),
             dragging: false,
             gear: load_gear(&cc.egui_ctx),
-            genre: settings::genre()
-                .unwrap_or(crate::model::DEFAULT_GENRE)
-                .min(GENRES.len() - 1),
+            genre: settings.genre,
             genre_open: false,
+            settings,
+            settings_open: false,
+            history: history::load(),
+            dark,
             live: None,
             live_at: 0.0,
         }
+    }
+
+    /// keep one reading, newest first, in the app data folder.
+    fn remember(&mut self, name: &str, analysis: Analysis) {
+        history::push(history::Entry {
+            name: name.to_string(),
+            genre: GENRES
+                .get(self.genre)
+                .map(|g| g.name.to_string())
+                .unwrap_or_default(),
+            date: history::today(),
+            lufs: analysis.integrated,
+            true_peak: analysis.true_peak,
+            lra: analysis.lra,
+        });
+        self.history = history::load();
+    }
+
+    /// switch the palette and remember the choice.
+    fn apply_theme(&mut self, ctx: &egui::Context, theme: Theme, dark: bool) {
+        self.settings.theme = theme;
+        self.dark = dark;
+        theme::set(theme, dark);
+        theme::apply(ctx, dark);
+        settings::save(&self.settings);
     }
 
     /// read the file in a thread so the window keeps drawing.
@@ -161,6 +212,7 @@ impl App {
         }
         let waiting = std::mem::take(&mut self.pending);
         let mut still = Vec::with_capacity(waiting.len());
+        let mut measured = None;
         let mut busy = false;
         for pending in waiting {
             let slot = pending.slot;
@@ -177,6 +229,7 @@ impl App {
                                 self.player.load(&track);
                                 self.live = Some(measure.full);
                                 self.live_at = 0.0;
+                                measured = Some((track.name.clone(), measure.full));
                             }
                             loaded.track = Some(track);
                             loaded.measure = Some(measure);
@@ -202,6 +255,9 @@ impl App {
             }
         }
         self.pending = still;
+        if let Some((name, analysis)) = measured {
+            self.remember(&name, analysis);
+        }
         if busy {
             ctx.request_repaint_after(Duration::from_millis(50));
         }
@@ -218,16 +274,25 @@ fn load_gear(ctx: &egui::Context) -> Option<TextureHandle> {
 
 impl eframe::App for App {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        theme::BG.to_normalized_gamma_f32()
+        theme::c().bg.to_normalized_gamma_f32()
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let c = theme::c();
         let full = ui.max_rect();
         let painter = ui.painter_at(full);
-        painter.rect_filled(full, egui::CornerRadius::ZERO, theme::BG);
+        painter.rect_filled(full, egui::CornerRadius::ZERO, c.bg);
 
         self.poll_pending(ui.ctx());
         self.tick_live(ui.ctx());
+
+        // system follows the os, also while the app runs.
+        if self.settings.theme == Theme::System {
+            let dark = dark_for(ui.ctx(), Theme::System);
+            if dark != self.dark {
+                self.apply_theme(ui.ctx(), Theme::System, dark);
+            }
+        }
 
         let (space, open_key) = ui.ctx().input(|i| {
             (
@@ -273,24 +338,54 @@ impl eframe::App for App {
         }
 
         self.footer(ui, &painter, inner, footer_top);
+
+        if self.settings_open {
+            self.settings_panel(ui, full);
+        }
+    }
+}
+
+/// the gear sits in the top right corner, and the settings panel under it.
+fn gear_rect(full: Rect) -> Rect {
+    Rect::from_min_size(
+        Pos2::new(full.right() - 11.0 - 26.0, full.top() + 11.0),
+        Vec2::splat(26.0),
+    )
+}
+
+/// dark when the theme says so, or when the os does and the theme is system.
+fn dark_for(ctx: &egui::Context, theme: Theme) -> bool {
+    match theme {
+        Theme::Dark => true,
+        Theme::Light => false,
+        Theme::System => ctx.system_theme() != Some(egui::Theme::Light),
+    }
+}
+
+/// the platform this copy was built for.
+fn build() -> &'static str {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("windows", "x86_64") => "windows x64",
+        ("windows", "aarch64") => "windows arm64",
+        ("macos", "aarch64") => "mac arm64",
+        ("macos", "x86_64") => "mac intel",
+        ("linux", _) => "linux",
+        _ => "unknown build",
     }
 }
 
 impl App {
     fn gear(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, full: Rect) {
-        let rect = Rect::from_min_size(
-            Pos2::new(full.right() - 11.0 - 26.0, full.top() + 11.0),
-            Vec2::splat(26.0),
-        );
+        let c = theme::c();
+        let rect = gear_rect(full);
         let resp = ui.interact(rect, ui.scope_id().with("gear"), Sense::click());
         if resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
-        let tint = if resp.hovered() {
-            theme::TEXT
-        } else {
-            theme::TEXT_MUTED
-        };
+        if resp.clicked() {
+            self.settings_open = !self.settings_open;
+        }
+        let tint = if resp.hovered() { c.text } else { c.text_muted };
         let image_rect = Rect::from_center_size(rect.center(), Vec2::splat(15.0));
         let _ = match &self.gear {
             Some(texture) => painter.image(
@@ -305,6 +400,7 @@ impl App {
     }
 
     fn header(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, inner: Rect) {
+        let c = theme::c();
         // version is tiny, above the logo, and always the real build version.
         let version = concat!("v", env!("CARGO_PKG_VERSION"));
         theme::tracked(
@@ -312,7 +408,7 @@ impl App {
             Pos2::new(inner.left(), inner.top()),
             version,
             9.0,
-            theme::TEXT_GHOST,
+            c.text_ghost,
             1.0,
         );
         let brand_y = inner.top() + 12.0;
@@ -321,7 +417,7 @@ impl App {
             Pos2::new(inner.left(), brand_y),
             "saintmeter",
             11.0,
-            theme::TEXT_BRAND,
+            c.text_brand,
             theme::TRACK_BRAND,
         );
 
@@ -336,7 +432,7 @@ impl App {
             Pos2::new(right - name_w, brand_y),
             &name,
             12.0,
-            theme::TEXT_MUTED,
+            c.text_muted,
         );
 
         let tag = "main";
@@ -347,7 +443,7 @@ impl App {
             Pos2::new(tag_x, brand_y + 1.0),
             tag,
             9.0,
-            theme::TEXT_FAINT,
+            c.text_faint,
             theme::TRACK_LABEL,
         );
 
@@ -359,11 +455,7 @@ impl App {
             Vec2::new(link_w + 8.0, 24.0),
         );
         let resp = ui.interact(hit, ui.scope_id().with("open file"), Sense::click());
-        let color = if resp.hovered() {
-            theme::TEXT
-        } else {
-            theme::TEXT_DIM
-        };
+        let color = if resp.hovered() { c.text } else { c.text_dim };
         painter.text(
             Pos2::new(link_x, brand_y - 1.0),
             egui::Align2::LEFT_TOP,
@@ -376,7 +468,7 @@ impl App {
                 Pos2::new(link_x, brand_y + 13.0),
                 Pos2::new(link_x + link_w, brand_y + 13.0),
             ],
-            Stroke::new(1.0, theme::LINE_INPUT),
+            Stroke::new(1.0, c.line_input),
         );
         if resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -388,6 +480,7 @@ impl App {
     }
 
     fn tabs(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, inner: Rect, y: f32) {
+        let c = theme::c();
         let mut x = inner.left();
         for (label, tab) in [("basic", Tab::Basic), ("advanced", Tab::Advanced)] {
             let w = theme::tracked_width(painter, label, 11.0, theme::TRACK_TAB);
@@ -395,11 +488,11 @@ impl App {
             let resp = ui.interact(hit, ui.scope_id().with(("tab", label)), Sense::click());
             let active = self.tab == tab;
             let color = if active {
-                theme::TEXT
+                c.text
             } else if resp.hovered() {
-                theme::TEXT_SOFT
+                c.text_soft
             } else {
-                theme::TEXT_MUTED
+                c.text_muted
             };
             theme::tracked(
                 painter,
@@ -412,7 +505,7 @@ impl App {
             if active {
                 painter.line_segment(
                     [Pos2::new(x, y + 16.0), Pos2::new(x + w, y + 16.0)],
-                    Stroke::new(1.0, theme::TEXT_MUTED),
+                    Stroke::new(1.0, c.text_muted),
                 );
             }
             if resp.hovered() {
@@ -421,6 +514,11 @@ impl App {
             if resp.clicked() {
                 self.tab = tab;
             }
+            let tip = match tab {
+                Tab::Basic => "basic view",
+                Tab::Advanced => "advanced view",
+            };
+            theme::tip(resp, tip, None);
             x += w + 18.0;
         }
     }
@@ -442,17 +540,18 @@ impl App {
     }
 
     fn basic(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, content: Rect) {
+        let c = theme::c();
         let Some(live) = self.live else {
             let cx = content.center().x;
             let cy = content.center().y;
-            theme::centered(painter, cx, cy - 18.0, "drop a file", 26.0, theme::TEXT_DIM);
+            theme::centered(painter, cx, cy - 18.0, "drop a file", 26.0, c.text_dim);
             theme::centered(
                 painter,
                 cx,
                 cy + 16.0,
                 "files stay on your device",
                 9.0,
-                theme::TEXT_GHOST,
+                c.text_ghost,
             );
             return;
         };
@@ -480,14 +579,14 @@ impl App {
         let mut x = content.center().x - (widths[0] + widths[1] + widths[2] + gap * 2.0) / 2.0;
         for (i, (key, value)) in rows.iter().enumerate() {
             let cx = x + widths[i] / 2.0;
-            theme::centered(painter, cx, top, value, READING, theme::TEXT);
+            theme::centered(painter, cx, top, value, READING, c.text);
             let kw = theme::tracked_width(painter, key, 9.0, theme::TRACK_LABEL);
             theme::tracked(
                 painter,
                 Pos2::new(cx - kw / 2.0, top + 36.0),
                 key,
                 9.0,
-                theme::TEXT_FAINT,
+                c.text_faint,
                 theme::TRACK_LABEL,
             );
             x += widths[i] + gap;
@@ -503,7 +602,7 @@ impl App {
             Pos2::new(x0, genre_y + 2.0),
             "genre",
             9.0,
-            theme::TEXT_FAINT,
+            c.text_faint,
             theme::TRACK_LABEL,
         );
         let tol = format!("\u{00b1}{:.1}", genre.tolerance);
@@ -520,9 +619,9 @@ impl App {
         );
         let resp = ui.interact(hit, ui.scope_id().with("genre"), Sense::click());
         let color = if resp.hovered() || self.genre_open {
-            theme::TEXT
+            c.text
         } else {
-            theme::TEXT_SOFT
+            c.text_soft
         };
         theme::text(painter, Pos2::new(name_x, genre_y), &name, 12.0, color);
         theme::text(
@@ -530,21 +629,21 @@ impl App {
             Pos2::new(name_x + name_w + 6.0, genre_y + 3.0),
             "\u{25be}",
             8.0,
-            theme::TEXT_FAINT,
+            c.text_faint,
         );
         theme::text(
             painter,
             Pos2::new(x0 + w - tol_w, genre_y + 3.0),
             &tol,
             9.0,
-            theme::TEXT_FAINT,
+            c.text_faint,
         );
         theme::text(
             painter,
             Pos2::new(x0 + w - tol_w - 8.0 - target_w, genre_y),
             &target,
             12.0,
-            theme::TEXT_SOFT,
+            c.text_soft,
         );
         if resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -565,11 +664,11 @@ impl App {
             Pos2::new(x_for(genre.target - genre.tolerance), chart.top()),
             Pos2::new(x_for(genre.target + genre.tolerance), chart.bottom()),
         );
-        painter.rect_filled(band, egui::CornerRadius::ZERO, theme::LINE_SOFT);
+        painter.rect_filled(band, egui::CornerRadius::ZERO, c.line_soft);
         let mid = chart.center().y;
         painter.line_segment(
             [Pos2::new(chart.left(), mid), Pos2::new(chart.right(), mid)],
-            Stroke::new(1.0, theme::LINE),
+            Stroke::new(1.0, c.line),
         );
         if live.integrated.is_finite() {
             painter.rect_filled(
@@ -578,7 +677,7 @@ impl App {
                     Pos2::new(x_for(live.integrated), mid + 1.5),
                 ),
                 egui::CornerRadius::ZERO,
-                theme::TEXT_DIM,
+                c.text_dim,
             );
         }
         let tx = x_for(genre.target).round() + 0.5;
@@ -588,14 +687,14 @@ impl App {
             Pos2::new(tx, chart.bottom()),
             3.0,
             4.0,
-            Stroke::new(1.0, theme::TEXT_MUTED),
+            Stroke::new(1.0, c.text_muted),
         );
 
         // one word under the chart.
         let color = if verdict.is_warn() {
-            theme::WARN
+            c.warn
         } else {
-            theme::TEXT_SOFT
+            c.text_soft
         };
         theme::centered(
             painter,
@@ -615,6 +714,7 @@ impl App {
     /// a click on the label itself is not an outside click: the label opened
     /// the list in this same frame.
     fn genre_list(&mut self, ui: &mut egui::Ui, pos: Pos2, label: Rect) {
+        let c = theme::c();
         let height = GENRES.len() as f32 * LIST_ROW + 12.0;
         let screen = ui.ctx().content_rect();
         let x = pos.x.clamp(
@@ -635,8 +735,8 @@ impl App {
             .show(ui.ctx(), |ui| {
                 let (area, _) = ui.allocate_exact_size(rect.size(), Sense::hover());
                 let p = ui.painter();
-                p.rect_filled(area, egui::CornerRadius::ZERO, theme::BG_BAR);
-                let s = Stroke::new(1.0, theme::LINE_INPUT);
+                p.rect_filled(area, egui::CornerRadius::ZERO, c.bg_bar);
+                let s = Stroke::new(1.0, c.line_input);
                 p.line_segment([area.left_top(), area.right_top()], s);
                 p.line_segment([area.right_top(), area.right_bottom()], s);
                 p.line_segment([area.right_bottom(), area.left_bottom()], s);
@@ -649,11 +749,11 @@ impl App {
                     let resp =
                         ui.interact(row, ui.scope_id().with(("genre row", i)), Sense::click());
                     let color = if i == current {
-                        theme::TEXT
+                        c.text
                     } else if resp.hovered() {
-                        theme::TEXT_SOFT
+                        c.text_soft
                     } else {
-                        theme::TEXT_MUTED
+                        c.text_muted
                     };
                     let name = theme::fit(p, g.name, LIST_FONT, row.width() - 20.0);
                     theme::text(
@@ -674,7 +774,8 @@ impl App {
         if let Some(i) = picked {
             self.genre = i;
             self.genre_open = false;
-            settings::save_genre(i);
+            self.settings.genre = i;
+            settings::save(&self.settings);
             return;
         }
         let click = ui.ctx().input(|i| i.pointer.any_click());
@@ -689,11 +790,145 @@ impl App {
         }
     }
 
+    /// the settings, as a small panel under the gear: theme, tooltips, and the
+    /// version at the bottom.
+    fn settings_panel(&mut self, ui: &mut egui::Ui, full: Rect) {
+        let c = theme::c();
+        let gear = gear_rect(full);
+        let rect = Rect::from_min_size(
+            Pos2::new(gear.right() - PANEL_W, gear.bottom() + 16.0),
+            Vec2::new(PANEL_W, PANEL_H),
+        );
+        let mut picked_theme = None;
+        let mut picked_tips = None;
+        let current = self.settings.theme;
+        let tips = self.settings.tooltips;
+        let version = format!("v{} \u{00b7} {}", env!("CARGO_PKG_VERSION"), build());
+        egui::Area::new(egui::Id::unique("settings panel"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(rect.min)
+            .show(ui.ctx(), |ui| {
+                let (area, _) = ui.allocate_exact_size(rect.size(), Sense::hover());
+                // an own painter, so the choices can still take the mouse.
+                let p = ui.painter().clone();
+                p.rect_filled(area, egui::CornerRadius::ZERO, c.bg_bar);
+                let s = Stroke::new(1.0, c.line_input);
+                p.line_segment([area.left_top(), area.right_top()], s);
+                p.line_segment([area.right_top(), area.right_bottom()], s);
+                p.line_segment([area.right_bottom(), area.left_bottom()], s);
+                p.line_segment([area.left_bottom(), area.left_top()], s);
+
+                // theme, then tooltips: one small label and its choices.
+                let row = |label: &str, y: f32| {
+                    theme::tracked(
+                        &p,
+                        Pos2::new(area.left() + PANEL_PAD, area.top() + y),
+                        label,
+                        9.0,
+                        c.text_faint,
+                        theme::TRACK_LABEL,
+                    );
+                };
+                row("theme", 14.0);
+                row("tooltips", 62.0);
+
+                let choose = |ui: &mut egui::Ui,
+                              x: f32,
+                              y: f32,
+                              names: &[(&str, bool)],
+                              picked: &mut Option<usize>| {
+                    let mut at = x;
+                    for (i, (name, on)) in names.iter().enumerate() {
+                        let w = theme::text_width(&p, name, 11.0);
+                        // 3px of slack each side: close, but the choices of one
+                        // row never overlap.
+                        let hit = Rect::from_min_size(
+                            Pos2::new(at - 3.0, area.top() + y - 5.0),
+                            Vec2::new(w + 6.0, 21.0),
+                        );
+                        let resp = ui.interact(
+                            hit,
+                            ui.scope_id().with(("pick", y as i32, i)),
+                            Sense::click(),
+                        );
+                        let color = if *on {
+                            c.text
+                        } else if resp.hovered() {
+                            c.text_soft
+                        } else {
+                            c.text_muted
+                        };
+                        theme::text(&p, Pos2::new(at, area.top() + y), name, 11.0, color);
+                        if resp.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        if resp.clicked() {
+                            *picked = Some(i);
+                        }
+                        at += w + 18.0;
+                    }
+                };
+
+                let themes = [Theme::Dark, Theme::Light, Theme::System];
+                let names: Vec<(&str, bool)> =
+                    themes.iter().map(|t| (t.name(), *t == current)).collect();
+                choose(ui, area.left() + PANEL_PAD, 30.0, &names, &mut picked_theme);
+                let tips_on = [("off", !tips), ("on", tips)];
+                choose(
+                    ui,
+                    area.left() + PANEL_PAD,
+                    78.0,
+                    &tips_on,
+                    &mut picked_tips,
+                );
+
+                theme::text(
+                    &p,
+                    Pos2::new(area.left() + PANEL_PAD, area.bottom() - 22.0),
+                    &version,
+                    9.0,
+                    c.text_ghost,
+                );
+            });
+        if let Some(i) = picked_theme {
+            let theme = [Theme::Dark, Theme::Light, Theme::System][i];
+            let dark = dark_for(ui.ctx(), theme);
+            self.apply_theme(ui.ctx(), theme, dark);
+        }
+        if let Some(i) = picked_tips {
+            self.settings.tooltips = i == 1;
+            theme::set_tooltips(self.settings.tooltips);
+            settings::save(&self.settings);
+        }
+        let click = ui.ctx().input(|i| i.pointer.any_click());
+        let inside = ui
+            .ctx()
+            .input(|i| i.pointer.interact_pos())
+            .map(|p| rect.contains(p) || gear.contains(p))
+            .unwrap_or(false);
+        let escape = ui.ctx().input(|i| i.key_pressed(egui::Key::Escape));
+        if escape || (click && !inside) {
+            self.settings_open = false;
+        }
+    }
+
     fn advanced(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, content: Rect) {
-        // from the bottom up: the reference row, the streaming rows, the line.
-        let row_y = content.bottom() - 20.0;
+        let c = theme::c();
+        // from the bottom up: the history, the reference row, the note and the
+        // streaming rows, then the loudness line on top.
+        let room = ((content.height() - HIST_FIXED - CHART_MIN_H) / HIST_ROW) as usize;
+        let rows = if self.history.is_empty() {
+            1
+        } else {
+            room.clamp(1, history::MAX).min(self.history.len())
+        };
+        let hist_top = content.bottom() - rows as f32 * HIST_ROW;
+        let hist_tags_y = hist_top - 14.0;
+        let hist_line = hist_tags_y - 8.0;
+        let row_y = hist_line - 22.0;
         let ref_line = row_y - 10.0;
-        let rows_bottom = ref_line - 14.0;
+        let note_y = ref_line - 20.0;
+        let rows_bottom = note_y - 10.0;
         let rows_top = rows_bottom - SERVICES.len() as f32 * ROW;
         let tag_y = rows_top - 16.0;
         let stream_line = tag_y - 10.0;
@@ -707,14 +942,14 @@ impl App {
                 Pos2::new(content.left(), stream_line),
                 Pos2::new(content.right(), stream_line),
             ],
-            Stroke::new(1.0, theme::LINE_SOFT),
+            Stroke::new(1.0, c.line_soft),
         );
         theme::tracked(
             painter,
             Pos2::new(content.left(), tag_y),
             "streaming",
             9.0,
-            theme::TEXT_FAINT,
+            c.text_faint,
             theme::TRACK_LABEL,
         );
         let integrated = self.live.map(|a| a.integrated).unwrap_or(f64::NEG_INFINITY);
@@ -725,16 +960,25 @@ impl App {
                 Pos2::new(content.left(), y),
                 svc.name,
                 12.0,
-                theme::TEXT_MUTED,
+                c.text_muted,
             );
             let value = service_text(svc, integrated);
             let color = if value == "no change" {
-                theme::TEXT_FAINT
+                c.text_faint
             } else {
-                theme::TEXT_SOFT
+                c.text_soft
             };
             theme::right(painter, content.right(), y, &value, 12.0, color);
         }
+
+        // what three of them do with a quiet track, in one gray line.
+        theme::text(
+            painter,
+            Pos2::new(content.left(), note_y),
+            "youtube, tidal and amazon keep quiet tracks quiet",
+            11.0,
+            c.text_faint,
+        );
 
         // reference row: none, add, replace or remove.
         painter.line_segment(
@@ -742,14 +986,14 @@ impl App {
                 Pos2::new(content.left(), ref_line),
                 Pos2::new(content.right(), ref_line),
             ],
-            Stroke::new(1.0, theme::LINE_SOFT),
+            Stroke::new(1.0, c.line_soft),
         );
         theme::tracked(
             painter,
             Pos2::new(content.left(), row_y),
             "ref",
             9.0,
-            theme::TEXT_FAINT,
+            c.text_faint,
             theme::TRACK_LABEL,
         );
         let mut x = content.left() + 34.0;
@@ -760,7 +1004,7 @@ impl App {
             Pos2::new(x, row_y - 1.0),
             &ref_name,
             12.0,
-            theme::TEXT_MUTED,
+            c.text_muted,
         );
         x += name_w + 14.0;
 
@@ -773,9 +1017,9 @@ impl App {
         );
         let link_resp = ui.interact(link_hit, ui.scope_id().with("ref link"), Sense::click());
         let link_color = if link_resp.hovered() {
-            theme::TEXT
+            c.text
         } else {
-            theme::TEXT_DIM
+            c.text_dim
         };
         painter.text(
             Pos2::new(x, row_y - 1.0),
@@ -789,7 +1033,7 @@ impl App {
                 Pos2::new(x, row_y + 13.0),
                 Pos2::new(x + link_w, row_y + 13.0),
             ],
-            Stroke::new(1.0, theme::LINE_INPUT),
+            Stroke::new(1.0, c.line_input),
         );
         if link_resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -814,9 +1058,9 @@ impl App {
             let remove_resp =
                 ui.interact(remove_hit, ui.scope_id().with("ref remove"), Sense::click());
             let color = if remove_resp.hovered() {
-                theme::TEXT
+                c.text
             } else {
-                theme::TEXT_MUTED
+                c.text_muted
             };
             painter.text(
                 Pos2::new(x, row_y - 1.0),
@@ -850,7 +1094,7 @@ impl App {
                     Pos2::new(right - kw, row_y + 3.0),
                     key,
                     9.0,
-                    theme::TEXT_FAINT,
+                    c.text_faint,
                     theme::TRACK_LABEL,
                 );
                 right -= kw + 10.0;
@@ -861,7 +1105,7 @@ impl App {
                     Pos2::new(right - dw, row_y + 2.0),
                     &diff,
                     11.0,
-                    theme::TEXT_MUTED,
+                    c.text_muted,
                 );
                 right -= dw + 10.0;
                 let v = fmt_db(*value);
@@ -871,20 +1115,86 @@ impl App {
                     Pos2::new(right - vw, row_y - 1.0),
                     &v,
                     13.0,
-                    theme::TEXT_SOFT,
+                    c.text_soft,
                 );
                 right -= vw + 28.0;
             }
+        }
+
+        // history: the last readings, newest first, one thin row each.
+        painter.line_segment(
+            [
+                Pos2::new(content.left(), hist_line),
+                Pos2::new(content.right(), hist_line),
+            ],
+            Stroke::new(1.0, c.line_soft),
+        );
+        theme::tracked(
+            painter,
+            Pos2::new(content.left(), hist_tags_y),
+            "history",
+            9.0,
+            c.text_faint,
+            theme::TRACK_LABEL,
+        );
+        let lufs_x = content.right() - 112.0;
+        let dbtp_x = content.right() - 56.0;
+        let lra_x = content.right();
+        for (key, x) in [("lufs", lufs_x), ("dbtp", dbtp_x), ("lra", lra_x)] {
+            let kw = theme::tracked_width(painter, key, 9.0, theme::TRACK_LABEL);
+            theme::tracked(
+                painter,
+                Pos2::new(x - kw, hist_tags_y),
+                key,
+                9.0,
+                c.text_faint,
+                theme::TRACK_LABEL,
+            );
+        }
+        let date_x = lufs_x - 56.0;
+        let genre_x = content.left() + content.width() * 0.40;
+        if self.history.is_empty() {
+            theme::text(
+                painter,
+                Pos2::new(content.left(), hist_top + 3.0),
+                "none",
+                11.0,
+                c.text_ghost_2,
+            );
+        }
+        for (i, entry) in self.history.iter().take(rows).enumerate() {
+            let y = hist_top + i as f32 * HIST_ROW + 3.0;
+            let name_max = genre_x - content.left() - 16.0;
+            let name = theme::fit(painter, &entry.name, 11.0, name_max);
+            theme::text(
+                painter,
+                Pos2::new(content.left(), y),
+                &name,
+                11.0,
+                c.text_soft,
+            );
+            let date_w = theme::text_width(painter, &entry.date, 11.0);
+            theme::right(painter, date_x, y, &entry.date, 11.0, c.text_faint);
+            let genre_max = (date_x - date_w - 14.0 - genre_x).max(20.0);
+            let genre = theme::fit(painter, &entry.genre, 11.0, genre_max);
+            theme::text(painter, Pos2::new(genre_x, y), &genre, 11.0, c.text_faint);
+            theme::right(painter, lufs_x, y, &fmt_db(entry.lufs), 11.0, c.text_muted);
+            theme::right(
+                painter,
+                dbtp_x,
+                y,
+                &fmt_db(entry.true_peak),
+                11.0,
+                c.text_muted,
+            );
+            theme::right(painter, lra_x, y, &fmt_db(entry.lra), 11.0, c.text_muted);
         }
     }
 
     /// the loudness over time: one thin line in the box, no grid, no axis.
     fn line_chart(&self, painter: &egui::Painter, chart: Rect) {
-        let border = if self.dragging {
-            theme::TEXT_GHOST
-        } else {
-            theme::LINE
-        };
+        let c = theme::c();
+        let border = if self.dragging { c.text_ghost } else { c.line };
         let s = Stroke::new(1.0, border);
         painter.line_segment([chart.left_top(), chart.right_top()], s);
         painter.line_segment([chart.right_top(), chart.right_bottom()], s);
@@ -898,7 +1208,7 @@ impl App {
                 chart.center().y - 14.0,
                 "drop a file",
                 12.0,
-                theme::TEXT_FAINT,
+                c.text_faint,
             );
             theme::centered(
                 painter,
@@ -906,7 +1216,7 @@ impl App {
                 chart.center().y + 4.0,
                 "files stay on your device",
                 9.0,
-                theme::TEXT_GHOST,
+                c.text_ghost,
             );
             return;
         };
@@ -922,7 +1232,7 @@ impl App {
             inner.bottom() - t as f32 * inner.height()
         };
 
-        let stroke = Stroke::new(1.25, theme::TEXT_MUTED);
+        let stroke = Stroke::new(1.25, c.text_muted);
         let mut previous: Option<Pos2> = None;
         for (i, lufs) in measure.line.iter().enumerate() {
             let point = Pos2::new(x_for(i as f64), y_for(*lufs as f64));
@@ -938,7 +1248,7 @@ impl App {
             let x = x_for(pos).round() + 0.5;
             painter.line_segment(
                 [Pos2::new(x, inner.top()), Pos2::new(x, inner.bottom())],
-                Stroke::new(1.0, theme::TEXT_GHOST),
+                Stroke::new(1.0, c.text_ghost),
             );
         }
 
@@ -948,7 +1258,7 @@ impl App {
             Pos2::new(inner.left(), chart.bottom() - 16.0),
             "0:00",
             9.0,
-            theme::TEXT_FAINT,
+            c.text_faint,
         );
         theme::right(
             painter,
@@ -956,11 +1266,12 @@ impl App {
             chart.bottom() - 16.0,
             &fmt_time(duration),
             9.0,
-            theme::TEXT_FAINT,
+            c.text_faint,
         );
     }
 
     fn footer(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, inner: Rect, top: f32) {
+        let c = theme::c();
         let center = Pos2::new(inner.left() + 19.0, top + 19.0);
         let enabled = self.player.has_track();
         let playing = self.player.is_playing();
@@ -968,18 +1279,18 @@ impl App {
         let resp = ui.interact(hit, ui.scope_id().with("play"), Sense::click());
 
         let ring = if enabled && resp.hovered() {
-            theme::TEXT_GHOST_2
+            c.text_ghost_2
         } else {
-            theme::LINE_INPUT
+            c.line_input
         };
         painter.circle_stroke(center, 19.0, Stroke::new(1.0, ring));
 
         let glyph = if !enabled {
-            theme::TEXT_SOFT.gamma_multiply(0.35)
+            c.text_soft.gamma_multiply(0.35)
         } else if resp.hovered() {
-            theme::WHITE
+            c.white
         } else {
-            theme::TEXT_SOFT
+            c.text_soft
         };
         if playing {
             let w = 3.0;
@@ -1034,7 +1345,7 @@ impl App {
             Pos2::new(inner.left() + 56.0, top + 13.0),
             &time,
             12.0,
-            theme::TEXT_MUTED,
+            c.text_muted,
         );
 
         let keys = ["lufs", "dbtp", "lra"];
@@ -1046,7 +1357,7 @@ impl App {
                 Pos2::new(right - key_w, top + 24.0),
                 key,
                 9.0,
-                theme::TEXT_FAINT,
+                c.text_faint,
                 theme::TRACK_LABEL,
             );
             let value = live_value(self.live, key);
@@ -1057,7 +1368,7 @@ impl App {
                 Pos2::new(right - key_w - gap, top + 2.0),
                 &value,
                 19.0,
-                theme::TEXT,
+                c.text,
             );
             right -= key_w.max(vw) + 34.0;
         }

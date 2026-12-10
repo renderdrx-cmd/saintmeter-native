@@ -1,10 +1,30 @@
-// the settings that survive a restart. one small text file, key = value,
-// nothing else in it yet.
+// the settings that survive a restart. one small text file, key = value.
 
 use std::path::{Path, PathBuf};
 
+use crate::model::DEFAULT_GENRE;
+use crate::ui::theme::Theme;
+
 /// the file name, inside the app data folder.
 const FILE: &str = "settings";
+
+/// everything the app remembers, with the defaults it starts from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Settings {
+    pub genre: usize,
+    pub theme: Theme,
+    pub tooltips: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            genre: DEFAULT_GENRE,
+            theme: Theme::Dark,
+            tooltips: false,
+        }
+    }
+}
 
 /// the app data folder for this platform.
 pub fn dir() -> Option<PathBuf> {
@@ -24,35 +44,62 @@ pub fn path() -> Option<PathBuf> {
     dir().map(|d| d.join(FILE))
 }
 
-/// the saved genre index, when the file is there and readable.
-pub fn genre() -> Option<usize> {
-    read_genre(&path()?)
-}
-
-pub fn save_genre(index: usize) {
-    if let Some(path) = path() {
-        let _ = write_genre(&path, index);
+/// the saved settings, or the defaults when the file is missing or unreadable.
+pub fn load() -> Settings {
+    match path() {
+        Some(path) => read(&path),
+        None => Settings::default(),
     }
 }
 
-pub fn read_genre(path: &Path) -> Option<usize> {
-    let text = std::fs::read_to_string(path).ok()?;
+pub fn save(settings: &Settings) {
+    if let Some(path) = path() {
+        let _ = write(&path, settings);
+    }
+}
+
+pub fn read(path: &Path) -> Settings {
+    let mut settings = Settings::default();
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return settings;
+    };
     for line in text.lines() {
         let Some((key, value)) = line.split_once('=') else {
             continue;
         };
-        if key.trim() == "genre" {
-            return value.trim().parse().ok();
+        let value = value.trim();
+        match key.trim() {
+            "genre" => {
+                if let Ok(index) = value.parse() {
+                    settings.genre = index;
+                }
+            }
+            "theme" => {
+                if let Some(theme) = Theme::from_name(value) {
+                    settings.theme = theme;
+                }
+            }
+            "tooltips" => settings.tooltips = value == "on",
+            _ => {}
         }
     }
-    None
+    settings
 }
 
-pub fn write_genre(path: &Path, index: usize) -> std::io::Result<()> {
+pub fn write(path: &Path, settings: &Settings) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    std::fs::write(path, format!("genre = {index}\n"))
+    let tooltips = if settings.tooltips { "on" } else { "off" };
+    std::fs::write(
+        path,
+        format!(
+            "genre = {}\ntheme = {}\ntooltips = {}\n",
+            settings.genre,
+            settings.theme.name(),
+            tooltips
+        ),
+    )
 }
 
 #[cfg(test)]
@@ -67,23 +114,41 @@ mod tests {
     }
 
     #[test]
-    fn genre_round_trip() {
+    fn settings_round_trip() {
         let path = temp("round");
-        assert_eq!(read_genre(&path), None);
-        write_genre(&path, 7).unwrap();
-        assert_eq!(read_genre(&path), Some(7));
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "genre = 7\n");
+        assert_eq!(read(&path), Settings::default());
+        let saved = Settings {
+            genre: 13,
+            theme: Theme::Light,
+            tooltips: true,
+        };
+        write(&path, &saved).unwrap();
+        assert_eq!(read(&path), saved);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "genre = 13\ntheme = light\ntooltips = on\n"
+        );
         std::fs::remove_dir_all(path.parent().unwrap()).ok();
     }
 
     #[test]
-    fn a_file_without_a_genre_gives_nothing() {
+    fn an_old_file_with_only_the_genre_still_reads() {
+        let path = temp("old");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "genre = 13\n").unwrap();
+        let settings = read(&path);
+        assert_eq!(settings.genre, 13);
+        assert_eq!(settings.theme, Theme::Dark);
+        assert!(!settings.tooltips);
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn junk_values_keep_the_defaults() {
         let path = temp("junk");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, "volume = -6\n").unwrap();
-        assert_eq!(read_genre(&path), None);
-        std::fs::write(&path, "genre = loud\n").unwrap();
-        assert_eq!(read_genre(&path), None);
+        std::fs::write(&path, "genre = loud\ntheme = neon\ntooltips = maybe\n").unwrap();
+        assert_eq!(read(&path), Settings::default());
         std::fs::remove_dir_all(path.parent().unwrap()).ok();
     }
 }
