@@ -30,12 +30,16 @@ jobs:
           components: rustfmt, clippy
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
+      - uses: FedericoCarboni/setup-ffmpeg@v3
+        id: ffmpeg
       - name: format
         if: matrix.name == 'mac-arm64'
         run: cargo fmt --check
       - name: clippy
         run: cargo clippy --all-targets
       - name: test
+        env:
+          SAINTMETER_REQUIRE_FFMPEG: "1"
         run: cargo test
       - name: build native
         if: matrix.target == ''
