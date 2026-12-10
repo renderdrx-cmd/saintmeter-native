@@ -146,9 +146,13 @@ jobs:
           set -euo pipefail
           version="${TAG#v}"
           ls -la dist
-          if gh release view "$TAG" > /dev/null 2>&1; then
-            gh release upload "$TAG" dist/* --clobber
-          else
-            gh release create "$TAG" --title "saintmeter $version" --notes-file .github/release-notes.md dist/*
-          fi
+          # the api likes to answer 500 once in a while, so try three times.
+          for try in 1 2 3; do
+            if gh release view "$TAG" > /dev/null 2>&1; then
+              gh release upload "$TAG" dist/* --clobber && break
+            else
+              gh release create "$TAG" --title "saintmeter $version" --notes-file .github/release-notes.md dist/* && break
+            fi
+            echo "try $try failed, waiting"; sleep 10
+          done
           gh release view "$TAG" --json assets --jq '.assets[].name'
