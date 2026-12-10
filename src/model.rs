@@ -205,6 +205,20 @@ pub fn service_change(svc: &Service, integrated: f64) -> f64 {
     if svc.only_down && raw > 0.0 { 0.0 } else { raw }
 }
 
+/// the change a service makes, as the meter writes it: no change, or a signed
+/// number in lu. an en dash when there is no reading yet.
+pub fn service_text(svc: &Service, integrated: f64) -> String {
+    if !integrated.is_finite() {
+        return "\u{2013}".to_string();
+    }
+    let change = service_change(svc, integrated);
+    if change.abs() < 0.05 {
+        "no change".to_string()
+    } else {
+        format!("{change:+.1}")
+    }
+}
+
 /// true peak states. below -1 is good, above -1 is a warning, above 0 clips.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum PeakState {
@@ -246,6 +260,18 @@ mod tests {
         assert_eq!(Verdict::from_diff(2.4, 1.5).word(), "too loud");
         assert_eq!(Verdict::from_diff(-2.4, 1.5).word(), "too quiet");
         assert_eq!(Verdict::from_diff(9.0, 1.0).word(), "too loud");
+    }
+
+    #[test]
+    fn service_text_values() {
+        let spotify = SERVICES.iter().find(|s| s.name == "spotify").unwrap();
+        let youtube = SERVICES.iter().find(|s| s.name == "youtube").unwrap();
+        assert_eq!(service_text(spotify, -20.0), "+6.0");
+        assert_eq!(service_text(spotify, -9.0), "-5.0");
+        assert_eq!(service_text(youtube, -20.0), "no change");
+        assert_eq!(service_text(youtube, -10.0), "-4.0");
+        assert_eq!(service_text(spotify, -14.0), "no change");
+        assert_eq!(service_text(spotify, f64::NEG_INFINITY), "\u{2013}");
     }
 
     #[test]

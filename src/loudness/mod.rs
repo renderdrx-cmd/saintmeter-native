@@ -360,6 +360,24 @@ impl Meter {
     pub fn full(&self) -> Analysis {
         self.upto(f64::INFINITY)
     }
+
+    /// integrated loudness over the length of the track, sampled every `step`
+    /// seconds, for the chart. f32::MIN where there is no reading yet.
+    pub fn line(&self, step: f64) -> Vec<f32> {
+        let step = step.max(0.1);
+        let duration = self.duration();
+        let points = (duration / step).ceil() as usize + 1;
+        (0..points)
+            .map(|i| {
+                let lufs = self.upto(i as f64 * step).integrated;
+                if lufs.is_finite() {
+                    lufs as f32
+                } else {
+                    f32::MIN
+                }
+            })
+            .collect()
+    }
 }
 
 pub fn analyze(samples: &[f32], channels: usize, samplerate: u32) -> Analysis {
@@ -489,6 +507,18 @@ mod tests {
         );
         assert_eq!(meter.upto(100.0).integrated, full.integrated);
         assert_eq!(meter.upto(100.0).true_peak, full.true_peak);
+    }
+
+    #[test]
+    fn the_line_follows_the_track() {
+        // quiet for 5 s, loud for 5 s: the line must climb.
+        let mut samples = sine(1000.0, -40.0, 5.0);
+        samples.extend(sine(1000.0, -10.0, 5.0));
+        let line = Meter::new(&samples, 1, 48_000).line(1.0);
+        assert_eq!(line.len(), 11);
+        assert!(line[1] < -30.0, "start {}", line[1]);
+        assert!(line[9] > line[4] + 5.0, "rise {} to {}", line[4], line[9]);
+        assert_eq!(*line.last().unwrap(), line[9].max(line[10]));
     }
 
     #[test]

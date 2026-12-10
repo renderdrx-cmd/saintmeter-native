@@ -7,13 +7,22 @@ use std::time::Duration;
 
 use crate::audio::{self, Player, Track};
 use crate::loudness::{Analysis, Meter};
-use crate::model::{GENRES, Verdict};
+use crate::model::{GENRES, SERVICES, Verdict, service_text};
+use crate::settings;
 use crate::ui::theme;
 use eframe::egui::{self, CursorIcon, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2};
 
-/// the chart axis, in lufs. every genre target and its band sit inside.
+/// the bar axis in the basic view, in lufs. every genre target and its band
+/// sit inside.
 const CHART_MIN: f64 = -22.0;
 const CHART_MAX: f64 = -4.0;
+
+/// the axis of the loudness line in the advanced view, the same as the site.
+const LINE_MIN: f64 = -36.0;
+const LINE_MAX: f64 = 0.0;
+
+/// one row in the streaming list.
+const ROW: f32 = 18.0;
 
 /// the reading numbers, and the room the whole meter block takes.
 const READING: f32 = 30.0;
@@ -40,6 +49,8 @@ enum Slot {
 struct Measure {
     full: Analysis,
     meter: Meter,
+    /// integrated lufs every second, for the chart.
+    line: Vec<f32>,
 }
 
 #[derive(Default)]
@@ -76,7 +87,9 @@ pub struct App {
     main: Loaded,
     reference: Loaded,
     player: Player,
-    pending: Option<Pending>,
+    /// one entry per file still being read, so the main track and a reference
+    /// can load at the same time.
+    pending: Vec<Pending>,
     dragging: bool,
     gear: Option<TextureHandle>,
     genre: usize,
@@ -95,10 +108,12 @@ impl App {
             main: Loaded::default(),
             reference: Loaded::default(),
             player: Player::new(),
-            pending: None,
+            pending: Vec::new(),
             dragging: false,
             gear: load_gear(&cc.egui_ctx),
-            genre: crate::model::DEFAULT_GENRE,
+            genre: settings::genre()
+                .unwrap_or(crate::model::DEFAULT_GENRE)
+                .min(GENRES.len() - 1),
             genre_open: false,
             live: None,
             live_at: 0.0,
@@ -123,11 +138,12 @@ impl App {
             let result = audio::decode::decode(&path).map(|track| {
                 let meter = Meter::new(&track.samples, track.channels, track.sample_rate);
                 let full = meter.full();
-                (track, Measure { full, meter })
+                let line = meter.line(1.0);
+                (track, Measure { full, meter, line })
             });
             let _ = tx.send(result);
         });
-        self.pending = Some(Pending { slot, rx });
+        self.pending.push(Pending { slot, rx });
     }
 
     fn pick(&mut self, slot: Slot) {
@@ -140,45 +156,54 @@ impl App {
     }
 
     fn poll_pending(&mut self, ctx: &egui::Context) {
-        let Some(pending) = &self.pending else {
+        if self.pending.is_empty() {
             return;
-        };
-        let slot = pending.slot;
-        match pending.rx.try_recv() {
-            Ok(result) => {
-                self.pending = None;
-                let loaded = match slot {
-                    Slot::Main => &mut self.main,
-                    Slot::Ref => &mut self.reference,
-                };
-                loaded.loading = false;
-                match result {
-                    Ok((track, measure)) => {
-                        if slot == Slot::Main {
-                            self.player.load(&track);
-                            self.live = Some(measure.full);
-                            self.live_at = 0.0;
+        }
+        let waiting = std::mem::take(&mut self.pending);
+        let mut still = Vec::with_capacity(waiting.len());
+        let mut busy = false;
+        for pending in waiting {
+            let slot = pending.slot;
+            match pending.rx.try_recv() {
+                Ok(result) => {
+                    let loaded = match slot {
+                        Slot::Main => &mut self.main,
+                        Slot::Ref => &mut self.reference,
+                    };
+                    loaded.loading = false;
+                    match result {
+                        Ok((track, measure)) => {
+                            if slot == Slot::Main {
+                                self.player.load(&track);
+                                self.live = Some(measure.full);
+                                self.live_at = 0.0;
+                            }
+                            loaded.track = Some(track);
+                            loaded.measure = Some(measure);
+                            loaded.failed = false;
                         }
-                        loaded.track = Some(track);
-                        loaded.measure = Some(measure);
-                        loaded.failed = false;
-                    }
-                    Err(msg) => {
-                        eprintln!("load failed: {msg}");
-                        loaded.failed = true;
-                        loaded.track = None;
-                        loaded.measure = None;
-                        if slot == Slot::Main {
-                            self.live = None;
-                            self.live_at = 0.0;
+                        Err(msg) => {
+                            eprintln!("load failed: {msg}");
+                            loaded.failed = true;
+                            loaded.track = None;
+                            loaded.measure = None;
+                            if slot == Slot::Main {
+                                self.live = None;
+                                self.live_at = 0.0;
+                            }
                         }
                     }
                 }
+                Err(TryRecvError::Empty) => {
+                    busy = true;
+                    still.push(pending);
+                }
+                Err(TryRecvError::Disconnected) => {}
             }
-            Err(TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(50)),
-            Err(TryRecvError::Disconnected) => {
-                self.pending = None;
-            }
+        }
+        self.pending = still;
+        if busy {
+            ctx.request_repaint_after(Duration::from_millis(50));
         }
     }
 }
@@ -582,12 +607,14 @@ impl App {
         );
 
         if self.genre_open {
-            self.genre_list(ui, Pos2::new(name_x - 8.0, genre_y + 20.0));
+            self.genre_list(ui, Pos2::new(name_x - 8.0, genre_y + 20.0), hit);
         }
     }
 
     /// the 17 genres as a small list of thin rows, drawn over everything else.
-    fn genre_list(&mut self, ui: &mut egui::Ui, pos: Pos2) {
+    /// a click on the label itself is not an outside click: the label opened
+    /// the list in this same frame.
+    fn genre_list(&mut self, ui: &mut egui::Ui, pos: Pos2, label: Rect) {
         let height = GENRES.len() as f32 * LIST_ROW + 12.0;
         let screen = ui.ctx().content_rect();
         let x = pos.x.clamp(
@@ -647,13 +674,14 @@ impl App {
         if let Some(i) = picked {
             self.genre = i;
             self.genre_open = false;
+            settings::save_genre(i);
             return;
         }
         let click = ui.ctx().input(|i| i.pointer.any_click());
         let inside = ui
             .ctx()
             .input(|i| i.pointer.interact_pos())
-            .map(|p| rect.contains(p))
+            .map(|p| rect.contains(p) || label.contains(p))
             .unwrap_or(false);
         let escape = ui.ctx().input(|i| i.key_pressed(egui::Key::Escape));
         if escape || (click && !inside) {
@@ -662,42 +690,57 @@ impl App {
     }
 
     fn advanced(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, content: Rect) {
-        let row_y = content.bottom() - 14.0;
-        let chart = Rect::from_min_max(content.min, Pos2::new(content.right(), row_y - 18.0));
+        // from the bottom up: the reference row, the streaming rows, the line.
+        let row_y = content.bottom() - 20.0;
+        let ref_line = row_y - 10.0;
+        let rows_bottom = ref_line - 14.0;
+        let rows_top = rows_bottom - SERVICES.len() as f32 * ROW;
+        let tag_y = rows_top - 16.0;
+        let stream_line = tag_y - 10.0;
+        let chart = Rect::from_min_max(content.min, Pos2::new(content.right(), stream_line - 20.0));
 
-        let border = if self.dragging {
-            theme::TEXT_GHOST
-        } else {
-            theme::LINE
-        };
-        let s = Stroke::new(1.0, border);
-        painter.line_segment([chart.left_top(), chart.right_top()], s);
-        painter.line_segment([chart.right_top(), chart.right_bottom()], s);
-        painter.line_segment([chart.right_bottom(), chart.left_bottom()], s);
-        painter.line_segment([chart.left_bottom(), chart.left_top()], s);
+        self.line_chart(painter, chart);
 
-        theme::centered(
-            painter,
-            chart.center().x,
-            chart.center().y - 14.0,
-            "drop a file",
-            12.0,
-            theme::TEXT_FAINT,
+        // streaming: one thin row per service.
+        painter.line_segment(
+            [
+                Pos2::new(content.left(), stream_line),
+                Pos2::new(content.right(), stream_line),
+            ],
+            Stroke::new(1.0, theme::LINE_SOFT),
         );
-        theme::centered(
+        theme::tracked(
             painter,
-            chart.center().x,
-            chart.center().y + 4.0,
-            "files stay on your device",
+            Pos2::new(content.left(), tag_y),
+            "streaming",
             9.0,
-            theme::TEXT_GHOST,
+            theme::TEXT_FAINT,
+            theme::TRACK_LABEL,
         );
+        let integrated = self.live.map(|a| a.integrated).unwrap_or(f64::NEG_INFINITY);
+        for (i, svc) in SERVICES.iter().enumerate() {
+            let y = rows_top + i as f32 * ROW;
+            theme::text(
+                painter,
+                Pos2::new(content.left(), y),
+                svc.name,
+                12.0,
+                theme::TEXT_MUTED,
+            );
+            let value = service_text(svc, integrated);
+            let color = if value == "no change" {
+                theme::TEXT_FAINT
+            } else {
+                theme::TEXT_SOFT
+            };
+            theme::right(painter, content.right(), y, &value, 12.0, color);
+        }
 
         // reference row: none, add, replace or remove.
         painter.line_segment(
             [
-                Pos2::new(content.left(), row_y - 14.0),
-                Pos2::new(content.right(), row_y - 14.0),
+                Pos2::new(content.left(), ref_line),
+                Pos2::new(content.right(), ref_line),
             ],
             Stroke::new(1.0, theme::LINE_SOFT),
         );
@@ -711,7 +754,7 @@ impl App {
         );
         let mut x = content.left() + 34.0;
         let ref_name = self.reference.label().unwrap_or("none");
-        let ref_name = theme::fit(painter, ref_name, 12.0, content.width() * 0.45);
+        let ref_name = theme::fit(painter, ref_name, 12.0, content.width() * 0.34);
         let name_w = theme::text(
             painter,
             Pos2::new(x, row_y - 1.0),
@@ -790,6 +833,131 @@ impl App {
             }
             theme::tip(remove_resp, "remove reference", None);
         }
+
+        // the reference numbers, and how far the track is from them.
+        if let Some(reference) = self.reference.measure.as_ref().map(|m| m.full) {
+            let mine = self.live;
+            let stats = [
+                ("lufs", reference.integrated, mine.map(|a| a.integrated)),
+                ("dbtp", reference.true_peak, mine.map(|a| a.true_peak)),
+                ("lra", reference.lra, mine.map(|a| a.lra)),
+            ];
+            let mut right = content.right();
+            for (key, value, ours) in stats.iter().rev() {
+                let kw = theme::tracked_width(painter, key, 9.0, theme::TRACK_LABEL);
+                theme::tracked(
+                    painter,
+                    Pos2::new(right - kw, row_y + 3.0),
+                    key,
+                    9.0,
+                    theme::TEXT_FAINT,
+                    theme::TRACK_LABEL,
+                );
+                right -= kw + 10.0;
+                let diff = fmt_diff(*ours, *value);
+                let dw = theme::text_width(painter, &diff, 11.0);
+                theme::text(
+                    painter,
+                    Pos2::new(right - dw, row_y + 2.0),
+                    &diff,
+                    11.0,
+                    theme::TEXT_MUTED,
+                );
+                right -= dw + 10.0;
+                let v = fmt_db(*value);
+                let vw = theme::text_width(painter, &v, 13.0);
+                theme::text(
+                    painter,
+                    Pos2::new(right - vw, row_y - 1.0),
+                    &v,
+                    13.0,
+                    theme::TEXT_SOFT,
+                );
+                right -= vw + 28.0;
+            }
+        }
+    }
+
+    /// the loudness over time: one thin line in the box, no grid, no axis.
+    fn line_chart(&self, painter: &egui::Painter, chart: Rect) {
+        let border = if self.dragging {
+            theme::TEXT_GHOST
+        } else {
+            theme::LINE
+        };
+        let s = Stroke::new(1.0, border);
+        painter.line_segment([chart.left_top(), chart.right_top()], s);
+        painter.line_segment([chart.right_top(), chart.right_bottom()], s);
+        painter.line_segment([chart.right_bottom(), chart.left_bottom()], s);
+        painter.line_segment([chart.left_bottom(), chart.left_top()], s);
+
+        let Some(measure) = self.main.measure.as_ref() else {
+            theme::centered(
+                painter,
+                chart.center().x,
+                chart.center().y - 14.0,
+                "drop a file",
+                12.0,
+                theme::TEXT_FAINT,
+            );
+            theme::centered(
+                painter,
+                chart.center().x,
+                chart.center().y + 4.0,
+                "files stay on your device",
+                9.0,
+                theme::TEXT_GHOST,
+            );
+            return;
+        };
+
+        let inner = Rect::from_min_max(
+            Pos2::new(chart.left() + 14.0, chart.top() + 14.0),
+            Pos2::new(chart.right() - 14.0, chart.bottom() - 22.0),
+        );
+        let duration = measure.full.duration.max(0.1);
+        let x_for = |t: f64| inner.left() + ((t / duration).clamp(0.0, 1.0)) as f32 * inner.width();
+        let y_for = |lufs: f64| {
+            let t = ((lufs - LINE_MIN) / (LINE_MAX - LINE_MIN)).clamp(0.0, 1.0);
+            inner.bottom() - t as f32 * inner.height()
+        };
+
+        let stroke = Stroke::new(1.25, theme::TEXT_MUTED);
+        let mut previous: Option<Pos2> = None;
+        for (i, lufs) in measure.line.iter().enumerate() {
+            let point = Pos2::new(x_for(i as f64), y_for(*lufs as f64));
+            if let Some(from) = previous {
+                painter.line_segment([from, point], stroke);
+            }
+            previous = Some(point);
+        }
+
+        // where the play head is, once the track has started.
+        let pos = self.player.time();
+        if pos > 0.0 {
+            let x = x_for(pos).round() + 0.5;
+            painter.line_segment(
+                [Pos2::new(x, inner.top()), Pos2::new(x, inner.bottom())],
+                Stroke::new(1.0, theme::TEXT_GHOST),
+            );
+        }
+
+        // start and end time, small and gray.
+        theme::text(
+            painter,
+            Pos2::new(inner.left(), chart.bottom() - 16.0),
+            "0:00",
+            9.0,
+            theme::TEXT_FAINT,
+        );
+        theme::right(
+            painter,
+            inner.right(),
+            chart.bottom() - 16.0,
+            &fmt_time(duration),
+            9.0,
+            theme::TEXT_FAINT,
+        );
     }
 
     fn footer(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, inner: Rect, top: f32) {
@@ -902,6 +1070,15 @@ fn fmt_db(v: f64) -> String {
         format!("{v:.1}")
     } else {
         "\u{2013}".to_string()
+    }
+}
+
+/// a signed difference to the reference, or an en dash when one side is
+/// missing.
+fn fmt_diff(mine: Option<f64>, reference: f64) -> String {
+    match mine {
+        Some(v) if v.is_finite() && reference.is_finite() => format!("{:+.1}", v - reference),
+        _ => "\u{2013}".to_string(),
     }
 }
 
