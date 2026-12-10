@@ -4,10 +4,10 @@
 
 version 0.1.0, windows and mac.
 
-- [saintmeter-0.1.0-windows-x64.exe](https://github.com/renderdrx-cmd/saintmeter-native/releases/latest) - the app itself, one file, nothing to install.
-- [saintmeter-0.1.0-windows-x64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/latest) - the same exe in a zip.
-- [saintmeter-0.1.0-macos-arm64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/latest) - holds `saintmeter.app` for apple silicon, drag it to applications.
-- [saintmeter-0.1.0-macos-x64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/latest) - the same app for intel macs.
+- [saintmeter-0.1.0-windows-x64.exe](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.0/saintmeter-0.1.0-windows-x64.exe) - the app itself, one file, nothing to install.
+- [saintmeter-0.1.0-windows-x64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.0/saintmeter-0.1.0-windows-x64.zip) - the same exe in a zip.
+- [saintmeter-0.1.0-macos-arm64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.0/saintmeter-0.1.0-macos-arm64.zip) - holds `saintmeter.app` for apple silicon, drag it to applications.
+- [saintmeter-0.1.0-macos-x64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.0/saintmeter-0.1.0-macos-x64.zip) - the same app for intel macs.
 
 the build is not notarized: on mac, right click the app and choose open the first time.
 
