@@ -6,8 +6,23 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::Duration;
 
 use crate::audio::{self, Player, Track};
+use crate::loudness::{Analysis, Meter};
+use crate::model::{GENRES, Verdict};
 use crate::ui::theme;
 use eframe::egui::{self, CursorIcon, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2};
+
+/// the chart axis, in lufs. every genre target and its band sit inside.
+const CHART_MIN: f64 = -22.0;
+const CHART_MAX: f64 = -4.0;
+
+/// the reading numbers, and the room the whole meter block takes.
+const READING: f32 = 30.0;
+const BLOCK: f32 = 148.0;
+
+/// the genre list: one thin row per genre.
+const LIST_ROW: f32 = 18.0;
+const LIST_W: f32 = 200.0;
+const LIST_FONT: f32 = 11.0;
 
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum Tab {
@@ -21,9 +36,16 @@ enum Slot {
     Ref,
 }
 
+/// a decoded track measured once, ready to read at any point.
+struct Measure {
+    full: Analysis,
+    meter: Meter,
+}
+
 #[derive(Default)]
 struct Loaded {
     track: Option<Track>,
+    measure: Option<Measure>,
     loading: bool,
     failed: bool,
 }
@@ -46,7 +68,7 @@ impl Loaded {
 
 struct Pending {
     slot: Slot,
-    rx: Receiver<Result<Track, String>>,
+    rx: Receiver<Result<(Track, Measure), String>>,
 }
 
 pub struct App {
@@ -57,6 +79,12 @@ pub struct App {
     pending: Option<Pending>,
     dragging: bool,
     gear: Option<TextureHandle>,
+    genre: usize,
+    genre_open: bool,
+    /// the numbers on screen. none until a track is measured.
+    live: Option<Analysis>,
+    /// the track time the numbers were read at.
+    live_at: f64,
 }
 
 impl App {
@@ -70,6 +98,10 @@ impl App {
             pending: None,
             dragging: false,
             gear: load_gear(&cc.egui_ctx),
+            genre: crate::model::DEFAULT_GENRE,
+            genre_open: false,
+            live: None,
+            live_at: 0.0,
         }
     }
 
@@ -87,7 +119,13 @@ impl App {
         }
         let (tx, rx) = channel();
         std::thread::spawn(move || {
-            let _ = tx.send(audio::decode::decode(&path));
+            // decode and measure away from the window, so it keeps drawing.
+            let result = audio::decode::decode(&path).map(|track| {
+                let meter = Meter::new(&track.samples, track.channels, track.sample_rate);
+                let full = meter.full();
+                (track, Measure { full, meter })
+            });
+            let _ = tx.send(result);
         });
         self.pending = Some(Pending { slot, rx });
     }
@@ -115,17 +153,25 @@ impl App {
                 };
                 loaded.loading = false;
                 match result {
-                    Ok(track) => {
+                    Ok((track, measure)) => {
                         if slot == Slot::Main {
                             self.player.load(&track);
+                            self.live = Some(measure.full);
+                            self.live_at = 0.0;
                         }
                         loaded.track = Some(track);
+                        loaded.measure = Some(measure);
                         loaded.failed = false;
                     }
                     Err(msg) => {
                         eprintln!("load failed: {msg}");
                         loaded.failed = true;
                         loaded.track = None;
+                        loaded.measure = None;
+                        if slot == Slot::Main {
+                            self.live = None;
+                            self.live_at = 0.0;
+                        }
                     }
                 }
             }
@@ -156,6 +202,7 @@ impl eframe::App for App {
         painter.rect_filled(full, egui::CornerRadius::ZERO, theme::BG);
 
         self.poll_pending(ui.ctx());
+        self.tick_live(ui.ctx());
 
         let (space, open_key) = ui.ctx().input(|i| {
             (
@@ -196,7 +243,7 @@ impl eframe::App for App {
         );
 
         match self.tab {
-            Tab::Basic => self.basic(&painter, content),
+            Tab::Basic => self.basic(ui, &painter, content),
             Tab::Advanced => self.advanced(ui, &painter, content),
         }
 
@@ -353,18 +400,265 @@ impl App {
         }
     }
 
-    fn basic(&self, painter: &egui::Painter, content: Rect) {
-        let cx = content.center().x;
-        let cy = content.center().y;
-        theme::centered(painter, cx, cy - 18.0, "drop a file", 26.0, theme::TEXT_DIM);
+    /// the readings follow the played part of the track, then stay where they
+    /// stopped.
+    fn tick_live(&mut self, ctx: &egui::Context) {
+        if !self.player.is_playing() {
+            return;
+        }
+        let t = self.player.time();
+        if (t - self.live_at).abs() >= 0.1 {
+            self.live_at = t;
+            if let Some(measure) = self.main.measure.as_ref() {
+                self.live = Some(measure.meter.upto(t));
+            }
+        }
+        ctx.request_repaint_after(Duration::from_millis(100));
+    }
+
+    fn basic(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, content: Rect) {
+        let Some(live) = self.live else {
+            let cx = content.center().x;
+            let cy = content.center().y;
+            theme::centered(painter, cx, cy - 18.0, "drop a file", 26.0, theme::TEXT_DIM);
+            theme::centered(
+                painter,
+                cx,
+                cy + 16.0,
+                "files stay on your device",
+                9.0,
+                theme::TEXT_GHOST,
+            );
+            return;
+        };
+
+        let w = (content.width() * 0.62).clamp(320.0, 620.0);
+        let x0 = content.center().x - w / 2.0;
+        let top = content.center().y - BLOCK / 2.0;
+
+        // lufs, dbtp, lra: large numbers, small keys under them.
+        let rows = [
+            ("lufs", live_value(self.live, "lufs")),
+            ("dbtp", live_value(self.live, "dbtp")),
+            ("lra", live_value(self.live, "lra")),
+        ];
+        let mut widths = [0.0f32; 3];
+        for (i, (key, value)) in rows.iter().enumerate() {
+            widths[i] = theme::text_width(painter, value, READING).max(theme::tracked_width(
+                painter,
+                key,
+                9.0,
+                theme::TRACK_LABEL,
+            ));
+        }
+        let gap = 54.0;
+        let mut x = content.center().x - (widths[0] + widths[1] + widths[2] + gap * 2.0) / 2.0;
+        for (i, (key, value)) in rows.iter().enumerate() {
+            let cx = x + widths[i] / 2.0;
+            theme::centered(painter, cx, top, value, READING, theme::TEXT);
+            let kw = theme::tracked_width(painter, key, 9.0, theme::TRACK_LABEL);
+            theme::tracked(
+                painter,
+                Pos2::new(cx - kw / 2.0, top + 36.0),
+                key,
+                9.0,
+                theme::TEXT_FAINT,
+                theme::TRACK_LABEL,
+            );
+            x += widths[i] + gap;
+        }
+
+        let genre = &GENRES[self.genre.min(GENRES.len() - 1)];
+        let verdict = Verdict::from_diff(live.integrated - genre.target, genre.tolerance);
+
+        // genre row: tag, name, target and tolerance on the right.
+        let genre_y = top + 68.0;
+        let tag_w = theme::tracked(
+            painter,
+            Pos2::new(x0, genre_y + 2.0),
+            "genre",
+            9.0,
+            theme::TEXT_FAINT,
+            theme::TRACK_LABEL,
+        );
+        let tol = format!("\u{00b1}{:.1}", genre.tolerance);
+        let tol_w = theme::text_width(painter, &tol, 9.0);
+        let target = fmt_db(genre.target);
+        let target_w = theme::text_width(painter, &target, 12.0);
+        let name_x = x0 + tag_w + 14.0;
+        let name_max = x0 + w - tol_w - 8.0 - target_w - 14.0 - name_x;
+        let name = theme::fit(painter, genre.name, 12.0, name_max.max(40.0));
+        let name_w = theme::text_width(painter, &name, 12.0);
+        let hit = Rect::from_min_size(
+            Pos2::new(name_x - 6.0, genre_y - 5.0),
+            Vec2::new(name_w + 26.0, 24.0),
+        );
+        let resp = ui.interact(hit, ui.scope_id().with("genre"), Sense::click());
+        let color = if resp.hovered() || self.genre_open {
+            theme::TEXT
+        } else {
+            theme::TEXT_SOFT
+        };
+        theme::text(painter, Pos2::new(name_x, genre_y), &name, 12.0, color);
+        theme::text(
+            painter,
+            Pos2::new(name_x + name_w + 6.0, genre_y + 3.0),
+            "\u{25be}",
+            8.0,
+            theme::TEXT_FAINT,
+        );
+        theme::text(
+            painter,
+            Pos2::new(x0 + w - tol_w, genre_y + 3.0),
+            &tol,
+            9.0,
+            theme::TEXT_FAINT,
+        );
+        theme::text(
+            painter,
+            Pos2::new(x0 + w - tol_w - 8.0 - target_w, genre_y),
+            &target,
+            12.0,
+            theme::TEXT_SOFT,
+        );
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if resp.clicked() {
+            self.genre_open = !self.genre_open;
+        }
+        theme::tip(resp, "change genre", None);
+
+        // one bar for the track, a soft band for the tolerance and a dashed
+        // line for the target.
+        let chart = Rect::from_min_size(Pos2::new(x0, genre_y + 22.0), Vec2::new(w, 24.0));
+        let x_for = |v: f64| -> f32 {
+            let t = ((v - CHART_MIN) / (CHART_MAX - CHART_MIN)).clamp(0.0, 1.0);
+            chart.left() + t as f32 * chart.width()
+        };
+        let band = Rect::from_min_max(
+            Pos2::new(x_for(genre.target - genre.tolerance), chart.top()),
+            Pos2::new(x_for(genre.target + genre.tolerance), chart.bottom()),
+        );
+        painter.rect_filled(band, egui::CornerRadius::ZERO, theme::LINE_SOFT);
+        let mid = chart.center().y;
+        painter.line_segment(
+            [Pos2::new(chart.left(), mid), Pos2::new(chart.right(), mid)],
+            Stroke::new(1.0, theme::LINE),
+        );
+        if live.integrated.is_finite() {
+            painter.rect_filled(
+                Rect::from_min_max(
+                    Pos2::new(chart.left(), mid - 1.5),
+                    Pos2::new(x_for(live.integrated), mid + 1.5),
+                ),
+                egui::CornerRadius::ZERO,
+                theme::TEXT_DIM,
+            );
+        }
+        let tx = x_for(genre.target).round() + 0.5;
+        theme::dotted(
+            painter,
+            Pos2::new(tx, chart.top()),
+            Pos2::new(tx, chart.bottom()),
+            3.0,
+            4.0,
+            Stroke::new(1.0, theme::TEXT_MUTED),
+        );
+
+        // one word under the chart.
+        let color = if verdict.is_warn() {
+            theme::WARN
+        } else {
+            theme::TEXT_SOFT
+        };
         theme::centered(
             painter,
-            cx,
-            cy + 16.0,
-            "files stay on your device",
-            9.0,
-            theme::TEXT_GHOST,
+            content.center().x,
+            chart.bottom() + 12.0,
+            verdict.word(),
+            13.0,
+            color,
         );
+
+        if self.genre_open {
+            self.genre_list(ui, Pos2::new(name_x - 8.0, genre_y + 20.0));
+        }
+    }
+
+    /// the 17 genres as a small list of thin rows, drawn over everything else.
+    fn genre_list(&mut self, ui: &mut egui::Ui, pos: Pos2) {
+        let height = GENRES.len() as f32 * LIST_ROW + 12.0;
+        let screen = ui.ctx().content_rect();
+        let x = pos.x.clamp(
+            screen.left() + 8.0,
+            (screen.right() - 8.0 - LIST_W).max(0.0),
+        );
+        let y = if pos.y + height > screen.bottom() - 8.0 {
+            (pos.y - height - 22.0).max(screen.top() + 8.0)
+        } else {
+            pos.y
+        };
+        let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(LIST_W, height));
+        let mut picked = None;
+        let current = self.genre;
+        egui::Area::new(egui::Id::unique("genre list"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(rect.min)
+            .show(ui.ctx(), |ui| {
+                let (area, _) = ui.allocate_exact_size(rect.size(), Sense::hover());
+                let p = ui.painter();
+                p.rect_filled(area, egui::CornerRadius::ZERO, theme::BG_BAR);
+                let s = Stroke::new(1.0, theme::LINE_INPUT);
+                p.line_segment([area.left_top(), area.right_top()], s);
+                p.line_segment([area.right_top(), area.right_bottom()], s);
+                p.line_segment([area.right_bottom(), area.left_bottom()], s);
+                p.line_segment([area.left_bottom(), area.left_top()], s);
+                for (i, g) in GENRES.iter().enumerate() {
+                    let row = Rect::from_min_size(
+                        Pos2::new(area.left() + 1.0, area.top() + 6.0 + i as f32 * LIST_ROW),
+                        Vec2::new(area.width() - 2.0, LIST_ROW),
+                    );
+                    let resp =
+                        ui.interact(row, ui.scope_id().with(("genre row", i)), Sense::click());
+                    let color = if i == current {
+                        theme::TEXT
+                    } else if resp.hovered() {
+                        theme::TEXT_SOFT
+                    } else {
+                        theme::TEXT_MUTED
+                    };
+                    let name = theme::fit(p, g.name, LIST_FONT, row.width() - 20.0);
+                    theme::text(
+                        p,
+                        Pos2::new(row.left() + 10.0, row.top() + 4.0),
+                        &name,
+                        LIST_FONT,
+                        color,
+                    );
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if resp.clicked() {
+                        picked = Some(i);
+                    }
+                }
+            });
+        if let Some(i) = picked {
+            self.genre = i;
+            self.genre_open = false;
+            return;
+        }
+        let click = ui.ctx().input(|i| i.pointer.any_click());
+        let inside = ui
+            .ctx()
+            .input(|i| i.pointer.interact_pos())
+            .map(|p| rect.contains(p))
+            .unwrap_or(false);
+        let escape = ui.ctx().input(|i| i.key_pressed(egui::Key::Escape));
+        if escape || (click && !inside) {
+            self.genre_open = false;
+        }
     }
 
     fn advanced(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, content: Rect) {
@@ -587,18 +881,36 @@ impl App {
                 theme::TEXT_FAINT,
                 theme::TRACK_LABEL,
             );
-            let value = "\u{2013}";
-            let vw = theme::text_width(painter, value, 19.0);
+            let value = live_value(self.live, key);
+            let vw = theme::text_width(painter, &value, 19.0);
             let gap = if vw > key_w { (vw - key_w) / 2.0 } else { 0.0 };
             theme::text(
                 painter,
                 Pos2::new(right - key_w - gap, top + 2.0),
-                value,
+                &value,
                 19.0,
                 theme::TEXT,
             );
             right -= key_w.max(vw) + 34.0;
         }
+    }
+}
+
+/// one decimal, or an en dash when there is nothing to show.
+fn fmt_db(v: f64) -> String {
+    if v.is_finite() {
+        format!("{v:.1}")
+    } else {
+        "\u{2013}".to_string()
+    }
+}
+
+fn live_value(live: Option<Analysis>, key: &str) -> String {
+    match (live, key) {
+        (Some(a), "lufs") => fmt_db(a.integrated),
+        (Some(a), "dbtp") => fmt_db(a.true_peak),
+        (Some(a), "lra") => fmt_db(a.lra),
+        _ => "\u{2013}".to_string(),
     }
 }
 

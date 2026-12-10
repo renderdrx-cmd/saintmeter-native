@@ -173,28 +173,17 @@ fn block_energy(sums: &[Vec<f64>], w: &[f64], start: usize, end: usize, chunk_le
     sum / ((end - start) * chunk_len) as f64
 }
 
-pub fn analyze(samples: &[f32], channels: usize, samplerate: u32) -> Analysis {
-    let channels = channels.max(1);
-    let (chunks, sums, chunk_len) = weighted_chunks(samples, channels, samplerate);
-    let w = weights(channels);
-    let (energies, edges) = tables();
-
-    let frames = samples.len() / channels;
-    let true_peak = peak::true_peak(samples, channels, samplerate);
-    let mut out = Analysis {
-        duration: frames as f64 / samplerate.max(1) as f64,
-        true_peak,
-        ..Default::default()
-    };
+/// integrated loudness of the first `chunks` chunks. 400 ms blocks every
+/// 100 ms, gated at -70 and at -10 lu below the mean of what passed the first
+/// gate.
+fn integrated_lufs(sums: &[Vec<f64>], w: &[f64], chunk_len: usize, chunks: usize) -> f64 {
     if chunks < BLOCK_CHUNKS {
-        return out;
+        return f64::NEG_INFINITY;
     }
-
-    // integrated: 400 ms blocks every 100 ms, gated at -70 and at -10 lu
-    // below the mean of what passed the first gate.
+    let (energies, edges) = tables();
     let mut hist = [0u64; 1000];
     for end in BLOCK_CHUNKS..=chunks {
-        let e = block_energy(&sums, &w, end - BLOCK_CHUNKS, end, chunk_len);
+        let e = block_energy(sums, w, end - BLOCK_CHUNKS, end, chunk_len);
         if e >= edges[0] {
             hist[bin_of(e, edges)] += 1;
         }
@@ -207,52 +196,174 @@ pub fn analyze(samples: &[f32], channels: usize, samplerate: u32) -> Analysis {
             mean += *n as f64 * energies[j];
         }
     }
-    if count > 0 {
-        let threshold = mean / count as f64 * 10f64.powf(INTEGRATED_GATE / 10.0);
-        let start = if threshold < edges[0] {
-            0
-        } else {
-            let i = bin_of(threshold, edges);
-            if threshold > energies[i] { i + 1 } else { i }
-        };
-        let mut gated = 0.0;
-        let mut gated_count = 0u64;
-        for (j, n) in hist.iter().enumerate().skip(start) {
-            if *n > 0 {
-                gated += *n as f64 * energies[j];
-                gated_count += n;
-            }
+    if count == 0 {
+        return f64::NEG_INFINITY;
+    }
+    let threshold = mean / count as f64 * 10f64.powf(INTEGRATED_GATE / 10.0);
+    let start = if threshold < edges[0] {
+        0
+    } else {
+        let i = bin_of(threshold, edges);
+        if threshold > energies[i] { i + 1 } else { i }
+    };
+    let mut gated = 0.0;
+    let mut gated_count = 0u64;
+    for (j, n) in hist.iter().enumerate().skip(start) {
+        if *n > 0 {
+            gated += *n as f64 * energies[j];
+            gated_count += n;
         }
-        if gated_count > 0 {
-            out.integrated = energy_to_lufs(gated / gated_count as f64);
+    }
+    if gated_count == 0 {
+        return f64::NEG_INFINITY;
+    }
+    energy_to_lufs(gated / gated_count as f64)
+}
+
+/// loudness range of the first `chunks` chunks. 3 s windows every 100 ms,
+/// gated at -70 and at -20 lu below the mean, then the 10th and 95th
+/// percentile.
+fn range_lu(sums: &[Vec<f64>], w: &[f64], chunk_len: usize, chunks: usize) -> f64 {
+    if chunks < RANGE_FIRST_END {
+        return 0.0;
+    }
+    let (energies, edges) = tables();
+    let mut hist = [0u64; 1000];
+    let mut end = RANGE_FIRST_END;
+    while end <= chunks {
+        let start = end.saturating_sub(RANGE_CHUNKS);
+        let mut sum = 0.0;
+        for (c, weight) in w.iter().enumerate() {
+            if *weight == 0.0 {
+                continue;
+            }
+            let s: f64 = sums[start..end].iter().map(|x| x[c]).sum();
+            sum += weight * s;
+        }
+        // the window is always 3 s, the missing part counts as silence.
+        let e = sum / (RANGE_CHUNKS * chunk_len) as f64;
+        if e >= edges[0] {
+            hist[bin_of(e, edges)] += 1;
+        }
+        end += RANGE_STEP;
+    }
+    range_from_hist(&hist, energies, edges)
+}
+
+/// the true peak of every span, on all cores: the interpolation is the slow
+/// part of a measure, and the spans do not need each other.
+fn tile_peaks(samples: &[f32], channels: usize, rate: u32, spans: &[(usize, usize)]) -> Vec<f64> {
+    let mut peaks = vec![f64::NEG_INFINITY; spans.len()];
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(8)
+        .min(spans.len().max(1));
+    if cores < 2 {
+        for (slot, (a, b)) in peaks.iter_mut().zip(spans) {
+            *slot = peak::true_peak_range(samples, channels, rate, *a, *b);
+        }
+        return peaks;
+    }
+    let per = spans.len().div_ceil(cores);
+    std::thread::scope(|scope| {
+        for (i, out) in peaks.chunks_mut(per).enumerate() {
+            let part = &spans[i * per..];
+            scope.spawn(move || {
+                for (slot, (a, b)) in out.iter_mut().zip(part) {
+                    *slot = peak::true_peak_range(samples, channels, rate, *a, *b);
+                }
+            });
+        }
+    });
+    peaks
+}
+
+/// a track measured once, so the numbers can follow the played part without
+/// touching the samples again. the k-weighted chunks are 100 ms each, the
+/// true peak is kept per half second tile.
+pub struct Meter {
+    samplerate: u32,
+    frames: usize,
+    chunk_len: usize,
+    /// k-weighted sum of squares per chunk and channel.
+    sums: Vec<Vec<f64>>,
+    w: Vec<f64>,
+    /// frames per peak tile.
+    tile: usize,
+    /// true peak of each tile, dbtp.
+    peaks: Vec<f64>,
+}
+
+impl Meter {
+    pub fn new(samples: &[f32], channels: usize, samplerate: u32) -> Self {
+        let channels = channels.max(1);
+        let rate = samplerate.max(1);
+        let frames = samples.len() / channels;
+        let (_, sums, chunk_len) = weighted_chunks(samples, channels, rate);
+        // one tile per 100 ms, the same step as the loudness chunks.
+        let tile = (rate as usize / 10).max(1);
+        let mut spans = Vec::with_capacity(frames / tile + 1);
+        let mut start = 0;
+        while start < frames {
+            let end = (start + tile).min(frames);
+            spans.push((start, end));
+            start = end;
+        }
+        let peaks = tile_peaks(samples, channels, rate, &spans);
+        Self {
+            samplerate: rate,
+            frames,
+            chunk_len,
+            sums,
+            w: weights(channels),
+            tile,
+            peaks,
         }
     }
 
-    // loudness range: 3 s windows every 100 ms, gated at -70 and at -20 lu
-    // below the mean, then the 10th and 95th percentile.
-    if chunks >= RANGE_FIRST_END {
-        let mut hist = [0u64; 1000];
-        let mut end = RANGE_FIRST_END;
-        while end <= chunks {
-            let start = end.saturating_sub(RANGE_CHUNKS);
-            let mut sum = 0.0;
-            for (c, weight) in w.iter().enumerate() {
-                if *weight == 0.0 {
-                    continue;
-                }
-                let s: f64 = sums[start..end].iter().map(|x| x[c]).sum();
-                sum += weight * s;
-            }
-            // the window is always 3 s, the missing part counts as silence.
-            let e = sum / (RANGE_CHUNKS * chunk_len) as f64;
-            if e >= edges[0] {
-                hist[bin_of(e, edges)] += 1;
-            }
-            end += RANGE_STEP;
-        }
-        out.lra = range_from_hist(&hist, energies, edges);
+    pub fn duration(&self) -> f64 {
+        self.frames as f64 / self.samplerate as f64
     }
-    out
+
+    /// the numbers for the part of the track up to `seconds`.
+    pub fn upto(&self, seconds: f64) -> Analysis {
+        let chunks = if seconds.is_finite() {
+            let frames = (seconds.max(0.0) * self.samplerate as f64) as usize;
+            (frames / self.chunk_len).min(self.sums.len())
+        } else {
+            self.sums.len()
+        };
+        let frames = if seconds.is_finite() {
+            ((seconds.max(0.0) * self.samplerate as f64) as usize).min(self.frames)
+        } else {
+            self.frames
+        };
+        // only finished tiles, so a reading never looks ahead. the whole file
+        // always takes the last, short tile too.
+        let mut tiles = frames / self.tile;
+        if frames >= self.frames {
+            tiles = self.peaks.len();
+        }
+        let tiles = tiles.min(self.peaks.len());
+        let true_peak = self.peaks[..tiles]
+            .iter()
+            .fold(f64::NEG_INFINITY, |a, b| a.max(*b));
+        Analysis {
+            integrated: integrated_lufs(&self.sums, &self.w, self.chunk_len, chunks),
+            lra: range_lu(&self.sums, &self.w, self.chunk_len, chunks),
+            true_peak,
+            duration: self.duration(),
+        }
+    }
+
+    pub fn full(&self) -> Analysis {
+        self.upto(f64::INFINITY)
+    }
+}
+
+pub fn analyze(samples: &[f32], channels: usize, samplerate: u32) -> Analysis {
+    Meter::new(samples, channels, samplerate).full()
 }
 
 fn range_from_hist(hist: &[u64; 1000], energies: &[f64; 1000], edges: &[f64; 1001]) -> f64 {
@@ -355,6 +466,29 @@ mod tests {
     fn short_term_has_one_value_per_100ms() {
         let st = short_term(&sine(1000.0, -20.0, 3.0), 1, 48_000);
         assert_eq!(st.len(), 30);
+    }
+
+    #[test]
+    fn the_live_reading_walks_up_to_the_whole_file() {
+        let mut samples = sine(1000.0, -20.0, 4.0);
+        samples.extend(sine(1000.0, -30.0, 4.0));
+        let meter = Meter::new(&samples, 1, 48_000);
+        let full = meter.full();
+        // no block yet at the very start, a full reading at 4 s.
+        assert_eq!(meter.upto(0.0).integrated, f64::NEG_INFINITY);
+        assert_eq!(meter.upto(0.05).true_peak, f64::NEG_INFINITY);
+        assert!((meter.upto(0.2).true_peak + 20.0).abs() < 0.2);
+        // mono, so a -20 dbfs tone reads -23 lufs.
+        let (a, b) = (meter.upto(3.9), meter.upto(4.0));
+        assert!((a.integrated - -23.0).abs() < 0.2, "early {}", a.integrated);
+        assert!((b.integrated - -23.0).abs() < 0.2, "4 s {}", b.integrated);
+        assert!(
+            full.integrated < b.integrated - 1.0,
+            "full {}",
+            full.integrated
+        );
+        assert_eq!(meter.upto(100.0).integrated, full.integrated);
+        assert_eq!(meter.upto(100.0).true_peak, full.true_peak);
     }
 
     #[test]

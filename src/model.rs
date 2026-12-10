@@ -31,6 +31,15 @@ impl Verdict {
         !matches!(self, Verdict::Ok)
     }
 
+    /// the one word the meter shows under the chart. lowercase, short.
+    pub fn word(self) -> &'static str {
+        match self {
+            Verdict::Ok => "on target",
+            Verdict::BitLoud | Verdict::TooLoud => "too loud",
+            Verdict::BitQuiet | Verdict::TooQuiet => "too quiet",
+        }
+    }
+
     /// tolerance is the "ok" band in lu. the "a bit" band adds 1.5 lu.
     pub fn from_diff(diff: f64, tolerance: f64) -> Verdict {
         let d = diff.abs();
@@ -229,6 +238,14 @@ mod tests {
         // podcast is tighter, classical is wider
         assert_eq!(Verdict::from_diff(1.2, 1.0), Verdict::BitLoud);
         assert_eq!(Verdict::from_diff(1.9, 2.0), Verdict::Ok);
+    }
+
+    #[test]
+    fn verdict_words() {
+        assert_eq!(Verdict::from_diff(0.2, 1.5).word(), "on target");
+        assert_eq!(Verdict::from_diff(2.4, 1.5).word(), "too loud");
+        assert_eq!(Verdict::from_diff(-2.4, 1.5).word(), "too quiet");
+        assert_eq!(Verdict::from_diff(9.0, 1.0).word(), "too loud");
     }
 
     #[test]
