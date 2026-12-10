@@ -475,15 +475,16 @@ impl App {
         }
         let tint = if resp.hovered() { c.text } else { c.text_muted };
         let image_rect = Rect::from_center_size(rect.center(), Vec2::splat(15.0));
-        let _ = match &self.gear {
-            Some(texture) => painter.image(
+        // the gear is the real image. without it the corner stays empty, rather
+        // than a shape drawn in its place.
+        if let Some(texture) = &self.gear {
+            painter.image(
                 texture.id(),
                 image_rect,
                 Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                 tint,
-            ),
-            None => painter.circle_stroke(rect.center(), 6.0, Stroke::new(1.0, tint)),
-        };
+            );
+        }
         theme::tip(resp, "settings", None);
     }
 
