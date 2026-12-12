@@ -405,6 +405,8 @@ fn replace(_file: &Path, _asset: &Asset) -> Result<(), ()> {
 /// own thread, and never holds up the window.
 pub fn clean_up() {
     std::thread::spawn(|| {
+        // the empty folders of earlier updates, when their run is over.
+        clean_temp();
         for _ in 0..15 {
             if remove_leftover() {
                 return;
@@ -412,6 +414,47 @@ pub fn clean_up() {
             std::thread::sleep(std::time::Duration::from_millis(200));
         }
     });
+}
+
+/// every `saintmeter-update-*` folder in the temp folder that holds nothing
+/// and is older than a minute. a run that ended well can leave the name of
+/// its download behind, and nothing removes it after that.
+pub fn clean_temp() {
+    clean_temp_in(&std::env::temp_dir(), std::time::Duration::from_secs(60));
+}
+
+fn clean_temp_in(dir: &Path, older_than: std::time::Duration) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    for entry in entries.flatten() {
+        if !entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with("saintmeter-update-")
+        {
+            continue;
+        }
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        // a folder this run still uses is newer than the limit and stays.
+        let Ok(modified) = entry.metadata().and_then(|meta| meta.modified()) else {
+            continue;
+        };
+        if now.duration_since(modified).unwrap_or_default() < older_than {
+            continue;
+        }
+        // only a folder with nothing in it: a download is never thrown away.
+        let empty = std::fs::read_dir(&path)
+            .map(|mut items| items.next().is_none())
+            .unwrap_or(false);
+        if empty {
+            let _ = std::fs::remove_dir(&path);
+        }
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -558,6 +601,26 @@ mod tests {
         assert!(!digest_ok(bytes, Some("sha256:0000")));
         assert!(!digest_ok(bytes, Some("md5:1234")));
         assert!(!digest_ok(bytes, None));
+    }
+
+    #[test]
+    fn an_empty_update_folder_is_removed_once_it_is_old_enough() {
+        let root = std::env::temp_dir().join(format!("saintmeter-clean-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("saintmeter-update-1")).unwrap();
+        std::fs::create_dir_all(root.join("saintmeter-update-2")).unwrap();
+        std::fs::write(root.join("saintmeter-update-2").join("download"), b"x").unwrap();
+        std::fs::create_dir_all(root.join("other")).unwrap();
+
+        // young folders stay, so the update of this run is never touched.
+        clean_temp_in(&root, std::time::Duration::from_secs(60));
+        assert!(root.join("saintmeter-update-1").exists());
+
+        // an empty one goes, and one with a file in it does not.
+        clean_temp_in(&root, std::time::Duration::ZERO);
+        assert!(!root.join("saintmeter-update-1").exists());
+        assert!(root.join("saintmeter-update-2").exists());
+        assert!(root.join("other").exists());
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]
