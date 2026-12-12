@@ -91,6 +91,41 @@ impl Player {
         }
     }
 
+    /// move the play position to `seconds`. a seek to the end stops there,
+    /// the way a player does, and a seek inside the track leaves the running
+    /// state as it is.
+    pub fn seek(&mut self, seconds: f64) {
+        let Some(shared) = &self.shared else {
+            return;
+        };
+        let frames = shared.frames();
+        if frames == 0 {
+            return;
+        }
+        let rate = shared.rate.max(1) as f64;
+        let at = if seconds.is_finite() {
+            seconds.max(0.0)
+        } else {
+            0.0
+        };
+        let pos = ((at * rate).round() as u64).min(frames as u64);
+        shared.pos.store(pos, Ordering::Relaxed);
+        if pos as usize >= frames {
+            shared.playing.store(false, Ordering::Relaxed);
+        }
+    }
+
+    /// start from where the position is. a track that stands at the end goes
+    /// back to the top first.
+    pub fn play(&mut self) {
+        if let Some(shared) = &self.shared {
+            if shared.pos.load(Ordering::Relaxed) as usize >= shared.frames() {
+                shared.pos.store(0, Ordering::Relaxed);
+            }
+            shared.playing.store(true, Ordering::Relaxed);
+        }
+    }
+
     /// drop the track: nothing to play until a new file loads.
     pub fn clear(&mut self) {
         self.stream = None;

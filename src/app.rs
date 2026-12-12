@@ -55,6 +55,9 @@ const NOTICE_AFTER: Duration = Duration::from_secs(4);
 /// there is gone, and the rows above it stay where they were.
 const BOTTOM_ROOM: f32 = 61.0;
 
+/// how far one press of an arrow key walks the track, in seconds.
+const SEEK_STEP: f64 = 5.0;
+
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum Tab {
     Basic,
@@ -75,12 +78,51 @@ struct Measure {
     line: Vec<f32>,
 }
 
+/// where a track stands: the spot it left the player at, and whether it was
+/// running there.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Place {
+    at: f64,
+    playing: bool,
+}
+
+impl Place {
+    /// the place a track is picked from the first time: the top, and running.
+    /// a reference starts on its first switch, never paused.
+    fn start() -> Self {
+        Self {
+            at: 0.0,
+            playing: true,
+        }
+    }
+
+    /// remember where the track was when the player let it go.
+    fn leave(&mut self, at: f64, playing: bool) {
+        self.at = if at.is_finite() { at.max(0.0) } else { 0.0 };
+        self.playing = playing;
+    }
+
+    /// where the track begins again on the other side, and whether it runs. a
+    /// spot past the end comes back at the end, stopped.
+    fn back(&self, duration: f64) -> (f64, bool) {
+        let end = if duration.is_finite() {
+            duration.max(0.0)
+        } else {
+            0.0
+        };
+        let at = self.at.clamp(0.0, end);
+        (at, self.playing && end > 0.0 && at < end)
+    }
+}
+
 #[derive(Default)]
 struct Loaded {
     track: Option<Track>,
     measure: Option<Measure>,
     loading: bool,
     failed: bool,
+    /// the spot this track keeps while the other one plays.
+    place: Place,
 }
 
 impl Loaded {
@@ -391,9 +433,22 @@ impl App {
         {
             return;
         }
+        // the track that leaves keeps the spot it stood on, and whether it ran.
+        self.main
+            .place
+            .leave(self.player.time(), self.player.is_playing());
         std::mem::swap(&mut self.main, &mut self.reference);
         match self.main.track.as_ref() {
-            Some(track) => self.player.load(track),
+            Some(track) => {
+                // the track coming in takes its own spot back. a reference that
+                // has never played starts at the top, running.
+                let (at, playing) = self.main.place.back(track.duration());
+                self.player.load(track);
+                self.player.seek(at);
+                if playing {
+                    self.player.play();
+                }
+            }
             None => self.player.clear(),
         }
         self.live = self.main.measure.as_ref().map(|m| m.full);
@@ -435,6 +490,12 @@ impl App {
                             loaded.track = Some(track);
                             loaded.measure = Some(measure);
                             loaded.failed = false;
+                            // a new track starts at the top. a reference plays
+                            // the moment it is switched to.
+                            loaded.place = match slot {
+                                Slot::Main => Place::default(),
+                                Slot::Ref => Place::start(),
+                            };
                         }
                         Err(msg) => {
                             eprintln!("load failed: {msg}");
@@ -542,8 +603,30 @@ impl eframe::App for App {
             if ui.ctx().input(|i| i.key_pressed(egui::Key::Space)) {
                 self.player.toggle();
             }
+            // the arrows walk the track, also while the key is held. they are
+            // not shortcuts, so a key bound to one of them still only seeks.
+            let mut jump = 0.0;
+            ui.ctx().input(|i| {
+                for event in &i.events {
+                    if let egui::Event::Key {
+                        key, pressed: true, ..
+                    } = event
+                    {
+                        match key {
+                            egui::Key::ArrowLeft => jump -= SEEK_STEP,
+                            egui::Key::ArrowRight => jump += SEEK_STEP,
+                            _ => {}
+                        }
+                    }
+                }
+            });
+            if jump != 0.0 {
+                let at = (self.player.time() + jump).clamp(0.0, self.player.duration());
+                self.player.seek(at);
+            }
             for action in Action::ALL {
                 if let Some(binding) = self.settings.shortcuts.get(action)
+                    && !is_arrow(binding.key)
                     && binding_pressed(ui.ctx(), binding)
                 {
                     self.run(action, ui.ctx());
@@ -1410,7 +1493,7 @@ impl App {
         let stream_line = tag_y - 10.0;
         let chart = Rect::from_min_max(content.min, Pos2::new(content.right(), stream_line - 20.0));
 
-        self.line_chart(painter, chart);
+        self.line_chart(ui, painter, chart);
 
         // streaming: one thin row per service.
         painter.line_segment(
@@ -1598,8 +1681,9 @@ impl App {
         }
     }
 
-    /// the loudness over time: one thin line in the box, no grid, no axis.
-    fn line_chart(&self, painter: &egui::Painter, chart: Rect) {
+    /// the loudness over time: one thin line in the box, no grid, no axis. the
+    /// box is also the seek bar: a click or a drag moves the play head.
+    fn line_chart(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, chart: Rect) {
         let c = theme::c();
         let border = if self.dragging { c.text_ghost } else { c.line };
         let s = Stroke::new(1.0, border);
@@ -1608,7 +1692,12 @@ impl App {
         painter.line_segment([chart.right_bottom(), chart.left_bottom()], s);
         painter.line_segment([chart.left_bottom(), chart.left_top()], s);
 
-        let Some(measure) = self.main.measure.as_ref() else {
+        let Some((duration, line)) = self
+            .main
+            .measure
+            .as_ref()
+            .map(|m| (m.full.duration.max(0.1), m.line.clone()))
+        else {
             theme::centered(
                 painter,
                 chart.center().x,
@@ -1632,7 +1721,18 @@ impl App {
             Pos2::new(chart.left() + 14.0, chart.top() + 14.0),
             Pos2::new(chart.right() - 14.0, chart.bottom() - 22.0),
         );
-        let duration = measure.full.duration.max(0.1);
+        // the whole box takes the mouse, so the curve is easy to hit.
+        let resp = ui.interact(chart, ui.scope_id().with("seek"), Sense::click_and_drag());
+        if (resp.clicked() || resp.dragged())
+            && let Some(at) = resp.interact_pointer_pos()
+        {
+            self.player
+                .seek(seek_time(at.x, inner.left(), inner.width(), duration));
+        }
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+
         let x_for = |t: f64| inner.left() + ((t / duration).clamp(0.0, 1.0)) as f32 * inner.width();
         let y_for = |lufs: f64| {
             let t = ((lufs - LINE_MIN) / (LINE_MAX - LINE_MIN)).clamp(0.0, 1.0);
@@ -1641,7 +1741,7 @@ impl App {
 
         let stroke = Stroke::new(1.25, c.text_muted);
         let mut previous: Option<Pos2> = None;
-        for (i, lufs) in measure.line.iter().enumerate() {
+        for (i, lufs) in line.iter().enumerate() {
             let point = Pos2::new(x_for(i as f64), y_for(*lufs as f64));
             if let Some(from) = previous {
                 painter.line_segment([from, point], stroke);
@@ -1659,7 +1759,7 @@ impl App {
             );
         }
 
-        // start and end time, small and gray.
+        // where the play head stands and how long the track is, small and gray.
         theme::text(
             painter,
             Pos2::new(inner.left(), chart.bottom() - 16.0),
@@ -1671,7 +1771,7 @@ impl App {
             painter,
             inner.right(),
             chart.bottom() - 16.0,
-            &fmt_time(duration),
+            &format!("{} / {}", fmt_time(pos), fmt_time(duration)),
             9.0,
             c.text_faint,
         );
@@ -1994,6 +2094,21 @@ fn live_value(live: Option<Analysis>, key: &str) -> String {
     }
 }
 
+/// the time under the mouse on the curve. the left edge is the start and the
+/// right edge is the end, so a click never leaves the track.
+fn seek_time(x: f32, left: f32, width: f32, duration: f64) -> f64 {
+    if width <= 0.0 || !duration.is_finite() || duration <= 0.0 {
+        return 0.0;
+    }
+    let part = ((x - left) / width).clamp(0.0, 1.0) as f64;
+    part * duration
+}
+
+/// the arrows walk the track, so no action can take them.
+fn is_arrow(key: egui::Key) -> bool {
+    matches!(key, egui::Key::ArrowLeft | egui::Key::ArrowRight)
+}
+
 fn fmt_time(secs: f64) -> String {
     let s = if secs.is_finite() && secs > 0.0 {
         secs
@@ -2003,4 +2118,71 @@ fn fmt_time(secs: f64) -> String {
     let m = (s / 60.0).floor() as i64;
     let r = (s % 60.0).floor() as i64;
     format!("{m}:{r:02}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_curve_maps_a_click_to_a_time() {
+        // a 3:00 track in a box of 600 px: one pixel is 0.3 s.
+        assert_eq!(seek_time(100.0, 100.0, 600.0, 180.0), 0.0);
+        assert!((seek_time(400.0, 100.0, 600.0, 180.0) - 90.0).abs() < 1e-9);
+        assert!((seek_time(250.0, 100.0, 600.0, 180.0) - 45.0).abs() < 1e-9);
+        assert_eq!(seek_time(700.0, 100.0, 600.0, 180.0), 180.0);
+        // a click outside the box stays inside the track.
+        assert_eq!(seek_time(0.0, 100.0, 600.0, 180.0), 0.0);
+        assert_eq!(seek_time(2000.0, 100.0, 600.0, 180.0), 180.0);
+        // nothing to seek in a box without width or a track without length.
+        assert_eq!(seek_time(50.0, 0.0, 0.0, 10.0), 0.0);
+        assert_eq!(seek_time(50.0, 0.0, 100.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn a_track_keeps_its_spot_and_its_running_state() {
+        let mut place = Place::start();
+        // the first pick: from the top, and running.
+        assert_eq!(place.back(180.0), (0.0, true));
+        place.leave(84.0, false);
+        assert_eq!(place.back(180.0), (84.0, false));
+        place.leave(84.0, true);
+        assert_eq!(place.back(180.0), (84.0, true));
+    }
+
+    #[test]
+    fn a_spot_past_the_end_comes_back_at_the_end_and_stopped() {
+        let mut place = Place::default();
+        place.leave(400.0, true);
+        assert_eq!(place.back(180.0), (180.0, false));
+        // a spot at the very end does not start again.
+        place.leave(180.0, true);
+        assert_eq!(place.back(180.0), (180.0, false));
+        // a broken time is the top.
+        place.leave(f64::NAN, true);
+        assert_eq!(place.back(180.0), (0.0, true));
+    }
+
+    #[test]
+    fn both_tracks_keep_their_own_spot() {
+        // the main stands at 0:30 and plays, the reference at 1:30, paused.
+        let mut main = Place::start();
+        let mut reference = Place::start();
+        main.leave(30.0, true);
+        reference.leave(90.0, false);
+        // the switch to the reference and the switch back.
+        std::mem::swap(&mut main, &mut reference);
+        assert_eq!(main.back(180.0), (90.0, false));
+        assert_eq!(reference.back(180.0), (30.0, true));
+        std::mem::swap(&mut main, &mut reference);
+        assert_eq!(main.back(180.0), (30.0, true));
+    }
+
+    #[test]
+    fn the_arrows_are_not_shortcuts() {
+        assert!(is_arrow(egui::Key::ArrowLeft));
+        assert!(is_arrow(egui::Key::ArrowRight));
+        assert!(!is_arrow(egui::Key::Num1));
+        assert!(!is_arrow(egui::Key::Space));
+    }
 }
