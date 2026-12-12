@@ -75,10 +75,17 @@ pub struct Saved<'a> {
     pub genre: &'a str,
     pub target: f64,
     pub tolerance: f64,
-    pub verdict: Verdict,
+    /// none when the track is too short or silent to have a reading.
+    pub verdict: Option<Verdict>,
     pub integrated: f64,
     pub true_peak: f64,
+    /// the largest sample, dbfs. no interpolation, unlike the true peak.
+    pub sample_peak: f64,
+    pub momentary_max: f64,
+    pub short_term_max: f64,
     pub lra: f64,
+    pub lra_low: f64,
+    pub lra_high: f64,
     pub duration: f64,
     pub sample_rate: u32,
     pub channels: usize,
@@ -121,9 +128,19 @@ pub fn document(saved: &Saved) -> String {
 
     section(&mut out, "LOUDNESS");
     out.push_str(&format!("Integrated: {} LUFS\n", db(saved.integrated)));
+    out.push_str(&format!(
+        "Momentary max: {} LUFS (the loudest 400 ms block)\n",
+        db(saved.momentary_max)
+    ));
+    out.push_str(&format!(
+        "Short-term max: {} LUFS (the loudest 3 s window)\n",
+        db(saved.short_term_max)
+    ));
     if !saved.curve.is_empty() {
         out.push('\n');
-        out.push_str(&format!("{:<9}{}\n", "Time", "Loudness"));
+        out.push_str("The table below is the integrated value of everything up to that\n");
+        out.push_str("second, not a momentary reading.\n\n");
+        out.push_str(&format!("{:<9}{}\n", "Time", "Integrated so far"));
         for (i, value) in saved.curve.iter().enumerate() {
             out.push_str(&format!("{:<9}{}\n", clock(i as f64), curve_lufs(*value)));
         }
@@ -135,9 +152,16 @@ pub fn document(saved: &Saved) -> String {
         db(saved.true_peak),
         oversampling(saved.sample_rate)
     ));
+    out.push_str(&format!("Sample Peak: {} dBFS\n", db(saved.sample_peak)));
+    out.push_str(&format!(
+        "Peak to loudness: {} LU (true peak minus integrated)\n",
+        db(saved.true_peak - saved.integrated)
+    ));
 
     section(&mut out, "LRA");
     out.push_str(&format!("LRA: {} LU\n", db(saved.lra)));
+    out.push_str(&format!("LRA low: {} LUFS\n", db(saved.lra_low)));
+    out.push_str(&format!("LRA high: {} LUFS\n", db(saved.lra_high)));
 
     section(&mut out, "VERDICT");
     out.push_str(&format!("{}\n", verdict_line(saved)));
@@ -185,6 +209,8 @@ pub fn document(saved: &Saved) -> String {
     }
 
     section(&mut out, "ANALYSIS");
+    out.push_str("Standard: ITU-R BS.1770-4 loudness and true peak, EBU R128 gating.\n");
+    out.push_str("The LFE channel is not counted, as the standard requires.\n");
     out.push_str(&format!("Sample rate: {} Hz\n", saved.sample_rate));
     out.push_str(&format!("Channels: {}\n", saved.channels.max(1)));
     out.push_str(&format!("Block: {BLOCK_MS} ms\n"));
@@ -211,17 +237,26 @@ fn row(line: &str) -> String {
     format!("{}\n", line.trim_end())
 }
 
-/// the verdict as a sentence, with the distance to the target.
+/// the verdict as a sentence, with the distance to the target. a track with
+/// no reading gets no verdict.
 fn verdict_line(saved: &Saved) -> String {
+    let Some(verdict) = saved.verdict else {
+        let reason = if saved.duration < 0.4 {
+            "the file is too short for one 400 ms block"
+        } else {
+            "every block was below the -70 LUFS gate"
+        };
+        return format!("Verdict: no reading, {reason}");
+    };
     let diff = saved.integrated - saved.target;
-    let word = match saved.verdict {
+    let word = match verdict {
         Verdict::Ok => "on target",
         Verdict::BitQuiet => "a little quiet",
         Verdict::TooQuiet => "quiet",
         Verdict::BitLoud => "a little loud",
         Verdict::TooLoud => "loud",
     };
-    let distance = if saved.verdict == Verdict::Ok {
+    let distance = if verdict == Verdict::Ok {
         format!("{} LU from the target", signed(diff))
     } else if diff < 0.0 {
         format!("{} LU below the target", db(diff))
@@ -447,10 +482,15 @@ mod tests {
             genre: "techno",
             target: -8.5,
             tolerance: 1.5,
-            verdict: Verdict::from_diff(0.3, 1.5),
+            verdict: Some(Verdict::from_diff(0.3, 1.5)),
             integrated: -8.2,
             true_peak: -0.4,
+            sample_peak: -0.6,
+            momentary_max: -6.4,
+            short_term_max: -7.1,
             lra: 5.4,
+            lra_low: -12.0,
+            lra_high: -6.6,
             duration: 225.0,
             sample_rate: 48_000,
             channels: 2,
@@ -479,16 +519,24 @@ mod tests {
             "LOUDNESS",
             "--------",
             "Integrated: -8.2 LUFS",
-            "Time     Loudness",
+            "Momentary max: -6.4 LUFS (the loudest 400 ms block)",
+            "Short-term max: -7.1 LUFS (the loudest 3 s window)",
+            "The table below is the integrated value of everything up to that",
+            "second, not a momentary reading.",
+            "Time     Integrated so far",
             "0:00     -8.2 LUFS",
             "0:01     -8.4 LUFS",
             "0:02     -8.0 LUFS",
             "TRUE PEAK",
             "---------",
             "True Peak: -0.4 dBTP (+4.0x to 192 kHz oversampling)",
+            "Sample Peak: -0.6 dBFS",
+            "Peak to loudness: 7.8 LU (true peak minus integrated)",
             "LRA",
             "---",
             "LRA: 5.4 LU",
+            "LRA low: -12.0 LUFS",
+            "LRA high: -6.6 LUFS",
             "VERDICT",
             "-------",
             "Verdict: on target, +0.3 LU from the target",
@@ -503,6 +551,8 @@ mod tests {
             "Service       Target     Result    Clips",
             "ANALYSIS",
             "--------",
+            "Standard: ITU-R BS.1770-4 loudness and true peak, EBU R128 gating.",
+            "The LFE channel is not counted, as the standard requires.",
             "Sample rate: 48000 Hz",
             "Channels: 2",
             "Block: 400 ms",
@@ -573,10 +623,15 @@ mod tests {
             genre: "jazz",
             target: -12.5,
             tolerance: 1.5,
-            verdict: Verdict::from_diff(-4.0, 1.5),
+            verdict: Some(Verdict::from_diff(-4.0, 1.5)),
             integrated: -16.5,
             true_peak: -0.2,
+            sample_peak: -0.5,
+            momentary_max: -15.0,
+            short_term_max: -15.6,
             lra: 9.0,
+            lra_low: -20.0,
+            lra_high: -11.0,
             duration: 61.5,
             sample_rate: 44_100,
             channels: 1,
@@ -593,7 +648,7 @@ mod tests {
         // a rate that is no exact multiple keeps one decimal.
         assert!(text.contains("True Peak: -0.2 dBTP (+4.4x to 192 kHz oversampling)"));
         // no curve, no empty list under it.
-        assert!(!text.contains("Time     Loudness"));
+        assert!(!text.contains("Time     Integrated so far"));
     }
 
     #[test]
@@ -603,10 +658,15 @@ mod tests {
             genre: "pop",
             target: -9.5,
             tolerance: 1.5,
-            verdict: Verdict::from_diff(f64::NEG_INFINITY, 1.5),
+            verdict: None,
             integrated: f64::NEG_INFINITY,
             true_peak: f64::NEG_INFINITY,
+            sample_peak: f64::NEG_INFINITY,
+            momentary_max: f64::NEG_INFINITY,
+            short_term_max: f64::NEG_INFINITY,
             lra: f64::NEG_INFINITY,
+            lra_low: f64::NEG_INFINITY,
+            lra_high: f64::NEG_INFINITY,
             duration: 0.0,
             sample_rate: 44_100,
             channels: 2,
@@ -615,6 +675,10 @@ mod tests {
         };
         let text = document(&saved);
         assert!(text.contains("Integrated: \u{2013} LUFS"));
+        // a file with no reading gets no verdict, and no zero for lra.
+        assert!(text.contains("Verdict: no reading, the file is too short for one 400 ms block"));
+        assert!(text.contains("LRA: \u{2013} LU"));
+        assert!(text.contains("Momentary max: \u{2013} LUFS"));
         assert!(text.contains("spotify       -14.0      \u{2013}\n"));
         // a point of the curve with no reading yet is a dash too.
         assert!(text.contains("0:00     \u{2013} LUFS"));

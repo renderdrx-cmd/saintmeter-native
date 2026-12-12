@@ -13,7 +13,7 @@ const BETA: f64 = 9.0;
 /// a small lift of the top of the band, the same shape ffmpeg's resampler has.
 /// without it a hard clipped corner reads 0.15 db low against ffmpeg, with a
 /// lift on the whole band a tone reads high instead. this keeps both in step.
-const LIFT: f64 = 0.03;
+const LIFT: f64 = 0.0;
 
 /// target rate, the same as ffmpeg's ebur128 filter.
 pub const PEAK_RATE: u32 = 192_000;
@@ -130,6 +130,10 @@ pub fn true_peak_range(
     let gate = peak * 0.6;
 
     for c in 0..channels {
+        // beyond the first and the last sample the kernel reads silence. the
+        // edge phases stay normalized over the whole kernel, so nothing is
+        // scaled up there: a file that starts or ends on a loud sample gets a
+        // reading for its own edge, not an amplified one.
         let at = |i: isize| -> f64 {
             if i < 0 || i >= frames as isize {
                 0.0
@@ -146,12 +150,10 @@ pub fn true_peak_range(
             }
             n += 1;
             let i0 = pos.floor() as isize;
-            // only positions with the full kernel. at the file edges the
-            // kernel is one sided, and normalising a partial sum would push a
-            // short click at the start above the real peak.
-            if i0 - TAPS < 0 || i0 + TAPS >= frames as isize {
-                continue;
-            }
+            // the kernel runs past the file at the edges, where the samples it
+            // cannot read count as silence. the phases are normalized over the
+            // whole kernel, so the first and the last samples are interpolated
+            // like the rest and a peak there is not missed.
             // skip quiet spots: a local max below the gate cannot beat the
             // sample peak, so no need to interpolate there.
             let mut local = 0.0f64;
@@ -167,6 +169,10 @@ pub fn true_peak_range(
             let phase = ((pos - i0 as f64) * PHASES as f64) as usize;
             let row = &kernel[phase.min(PHASES - 1) * WIDTH..][..WIDTH];
             let mut sum = 0.0;
+            // at the first and the last samples part of the kernel falls
+            // outside the file, where it reads silence. every phase is
+            // normalised over the whole kernel, so those taps only take away
+            // what the file does not have: nothing is scaled up there.
             for (i, w) in row.iter().enumerate() {
                 sum += at(i0 - TAPS + i as isize) * w;
             }
@@ -206,12 +212,28 @@ mod tests {
     }
 
     #[test]
-    fn a_step_at_the_start_does_not_raise_the_peak() {
-        // starts at full amplitude: the one sided kernel must not overshoot.
+    fn an_abrupt_start_reads_a_little_above_the_tone() {
+        // a file that starts at full amplitude is a step in itself, and every
+        // oversampler rings a little on it. what must not happen is an
+        // amplified edge: no scaling up, no several db of false peak.
         let samples = sine(12_000.0, 0.5, 44_100.0, 44_100, 0.0);
         let tp = true_peak(&samples, 1, 44_100);
         let expected = 20.0 * 0.5f64.log10();
-        assert!(tp <= expected + 0.1, "tp {tp} expected {expected}");
+        assert!(tp <= expected + 0.4, "tp {tp} expected {expected}");
+        assert!(tp > expected - 0.1, "tp {tp} expected {expected}");
+    }
+
+    #[test]
+    fn the_edge_samples_are_interpolated() {
+        // the peak sits in the first four samples, where the kernel runs past
+        // the start of the file. it is still found.
+        let mut samples = vec![0.0f32; 4_800];
+        samples[0] = 0.5;
+        samples[1] = -0.5;
+        samples[2] = 0.5;
+        samples[3] = -0.5;
+        let tp = true_peak(&samples, 1, 48_000);
+        assert!(tp >= -6.5, "tp {tp}");
     }
 
     #[test]

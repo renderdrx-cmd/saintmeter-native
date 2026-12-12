@@ -77,10 +77,12 @@ fn report(name: &str, samples: &[f32], channels: usize, rate: u32) {
     let ours_sp = 20.0 * peak::sample_peak(samples).log10();
     let (their_i, their_lra, their_tp, their_m) = ffmpeg_numbers(&bin, &wav);
     println!(
-        "{:<22} ours  I {:>8}  LRA {:>6}  TP {:>8}  SP {:>8} | ffmpeg I {:>8}  LRA {:>6}  TP {:>8}  M {:>8}",
+        "{:<22} ours  I {:>8}  LRA {:>6} ({:>7} to {:>7})  TP {:>8}  SP {:>8} | ffmpeg I {:>8}  LRA {:>6}  TP {:>8}  M {:>8}",
         name,
         db(ours.integrated),
         db(ours.lra),
+        db(ours.lra_low),
+        db(ours.lra_high),
         db(ours.true_peak),
         db(ours_sp),
         their_i,
@@ -160,6 +162,17 @@ fn edge_signals() {
     let mut end = start.clone();
     end.resize(start.len() + RATE as usize / 5 * 2, 0.0);
     report("peak then silence", &end, 2, RATE);
+
+    // a tone that starts at full level at sample zero, the way a track with no
+    // fade in starts: the file itself is a step there.
+    let mut abrupt = Vec::new();
+    for i in 0..44_100 {
+        let t = i as f64 / 44_100.0;
+        let v = ((std::f64::consts::TAU * 12_000.0 * t).sin() * 0.5) as f32;
+        abrupt.push(v);
+        abrupt.push(v);
+    }
+    report("abrupt start 44.1k", &abrupt, 2, 44_100);
 }
 
 #[test]
@@ -296,12 +309,19 @@ fn reference_signals() {
     let v = Verdict::from_diff(f64::NEG_INFINITY, 1.5);
     println!("verdict for a -inf reading: {v:?} ({})", v.word());
 
-    // 15. the short-term and momentary readings of a steady tone.
+    // 15. the momentary and short-term maxima of a steady tone, and of a track
+    // with a loud part in it.
     let tone = stereo_tone(1000.0, -23.0, 10.0, 0.0);
-    let st = loudness::short_term(&tone, 2, RATE);
+    let a = loudness::analyze(&tone, 2, RATE);
     println!(
-        "short_term of the -23 tone: first {:.2}, last {:.2} (a 3 s window at 10 s)",
-        st.first().copied().unwrap_or(f32::MIN),
-        st.last().copied().unwrap_or(f32::MIN)
+        "-23 tone: momentary max {:.2} LUFS, short-term max {:.2} LUFS",
+        a.momentary_max, a.short_term_max
+    );
+    let mut stepped = stereo_tone(1000.0, -30.0, 5.0, 0.0);
+    stepped.extend(stereo_tone(1000.0, -12.0, 5.0, 0.0));
+    let b = loudness::analyze(&stepped, 2, RATE);
+    println!(
+        "-30 then -12: momentary max {:.2} LUFS, short-term max {:.2} LUFS, LRA {:.2} LU ({:.2} to {:.2})",
+        b.momentary_max, b.short_term_max, b.lra, b.lra_low, b.lra_high
     );
 }

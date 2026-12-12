@@ -37,8 +37,17 @@ pub const SHORT_TERM_S: f64 = 3.0;
 pub struct Analysis {
     /// integrated loudness, lufs. -inf when the file is silent.
     pub integrated: f64,
-    /// loudness range, lu.
+    /// loudness range, lu. -inf when no 3 s window exists or none passes the
+    /// gate: a missing reading, not a range of zero.
     pub lra: f64,
+    /// the loudness the low end of the range sits at, lufs.
+    pub lra_low: f64,
+    /// the loudness the high end of the range sits at, lufs.
+    pub lra_high: f64,
+    /// the loudest 400 ms block, lufs. -inf before one exists.
+    pub momentary_max: f64,
+    /// the loudest 3 s window, lufs. -inf before one exists.
+    pub short_term_max: f64,
     /// true peak, dbtp. -inf when the file is silent.
     pub true_peak: f64,
     pub duration: f64,
@@ -48,7 +57,11 @@ impl Default for Analysis {
     fn default() -> Self {
         Self {
             integrated: f64::NEG_INFINITY,
-            lra: 0.0,
+            lra: f64::NEG_INFINITY,
+            lra_low: f64::NEG_INFINITY,
+            lra_high: f64::NEG_INFINITY,
+            momentary_max: f64::NEG_INFINITY,
+            short_term_max: f64::NEG_INFINITY,
             true_peak: f64::NEG_INFINITY,
             duration: 0.0,
         }
@@ -92,51 +105,27 @@ fn energy_to_lufs(energy: f64) -> f64 {
     10.0 * energy.log10() - 0.691
 }
 
-/// how much each channel counts. surround channels weigh 1.41, unused
-/// channels do not count at all, as in bs.1770.
+/// how much each channel counts. front channels weigh 1, every surround
+/// channel weighs 1.41, and the lfe channel counts as nothing, as in bs.1770.
+/// the channel order is the one wav and the other containers carry: front
+/// left, front right, front centre, lfe, then the surrounds.
 fn weights(channels: usize) -> Vec<f64> {
     match channels {
         0..=3 => vec![1.0; channels],
+        // a four channel file is front left and right with two surrounds and
+        // no centre; five channels add the centre. neither carries an lfe.
         4 => vec![1.0, 1.0, 1.41, 1.41],
         5 => vec![1.0, 1.0, 1.0, 1.41, 1.41],
+        // six channels and more carry the lfe in fourth place, and every
+        // surround after it counts, back and side alike.
         n => (0..n)
             .map(|i| match i {
                 0..=2 => 1.0,
-                4..=5 => 1.41,
-                _ => 0.0,
+                3 => 0.0,
+                _ => 1.41,
             })
             .collect(),
     }
-}
-
-/// 3 s short-term loudness per 100 ms step, for the chart.
-pub fn short_term(samples: &[f32], channels: usize, samplerate: u32) -> Vec<f32> {
-    let (chunks, sums, chunk_len) = weighted_chunks(samples, channels, samplerate);
-    let w = weights(channels);
-    let mut out = Vec::new();
-    if chunks == 0 {
-        return out;
-    }
-    // fill the start with the first value so time zero is not empty.
-    for end in 1..=chunks {
-        let start = end.saturating_sub(RANGE_CHUNKS);
-        let mut sum = 0.0;
-        for c in 0..w.len() {
-            if w[c] == 0.0 {
-                continue;
-            }
-            let s: f64 = sums[start..end].iter().map(|x| x[c]).sum();
-            sum += w[c] * s;
-        }
-        let frames = (end - start) * chunk_len;
-        let lufs = energy_to_lufs(sum / frames as f64);
-        out.push(if lufs.is_finite() {
-            lufs as f32
-        } else {
-            f32::MIN
-        });
-    }
-    out
 }
 
 /// k-weight the samples and sum the squares per 100 ms chunk and channel.
@@ -179,33 +168,51 @@ fn block_energy(sums: &[Vec<f64>], w: &[f64], start: usize, end: usize, chunk_le
     sum / ((end - start) * chunk_len) as f64
 }
 
-/// integrated loudness of the first `chunks` chunks. 400 ms blocks every
-/// 100 ms, gated at -70 and at -10 lu below the mean of what passed the first
-/// gate.
-fn integrated_lufs(sums: &[Vec<f64>], w: &[f64], chunk_len: usize, chunks: usize) -> f64 {
+/// the energies of the blocks that pass the absolute gate, one per bin, so a
+/// gated mean is built from the real energies and not from the bin centres.
+/// the bin centres stay for the bin index of the threshold only.
+fn block_histogram(
+    sums: &[Vec<f64>],
+    w: &[f64],
+    chunk_len: usize,
+    chunks: usize,
+) -> ([u64; 1000], [f64; 1000]) {
+    let (_, edges) = tables();
+    let mut count = [0u64; 1000];
+    let mut energy = [0.0f64; 1000];
     if chunks < BLOCK_CHUNKS {
-        return f64::NEG_INFINITY;
+        return (count, energy);
     }
-    let (energies, edges) = tables();
-    let mut hist = [0u64; 1000];
     for end in BLOCK_CHUNKS..=chunks {
         let e = block_energy(sums, w, end - BLOCK_CHUNKS, end, chunk_len);
         if e >= edges[0] {
-            hist[bin_of(e, edges)] += 1;
+            let bin = bin_of(e, edges);
+            count[bin] += 1;
+            energy[bin] += e;
         }
     }
-    let mut count = 0u64;
-    let mut mean = 0.0;
-    for (j, n) in hist.iter().enumerate() {
+    (count, energy)
+}
+
+/// integrated loudness of the first `chunks` chunks. 400 ms blocks every
+/// 100 ms, gated at -70 and at -10 lu below the mean of what passed the first
+/// gate. the gated mean is the exact one: no rounding to a bin centre, so the
+/// value keeps the precision the display needs.
+fn integrated_lufs(sums: &[Vec<f64>], w: &[f64], chunk_len: usize, chunks: usize) -> f64 {
+    let (count, energy) = block_histogram(sums, w, chunk_len, chunks);
+    let (energies, edges) = tables();
+    let mut total = 0.0;
+    let mut blocks = 0u64;
+    for (j, n) in count.iter().enumerate() {
         if *n > 0 {
-            count += n;
-            mean += *n as f64 * energies[j];
+            blocks += n;
+            total += energy[j];
         }
     }
-    if count == 0 {
+    if blocks == 0 {
         return f64::NEG_INFINITY;
     }
-    let threshold = mean / count as f64 * 10f64.powf(INTEGRATED_GATE / 10.0);
+    let threshold = total / blocks as f64 * 10f64.powf(INTEGRATED_GATE / 10.0);
     let start = if threshold < edges[0] {
         0
     } else {
@@ -214,9 +221,9 @@ fn integrated_lufs(sums: &[Vec<f64>], w: &[f64], chunk_len: usize, chunks: usize
     };
     let mut gated = 0.0;
     let mut gated_count = 0u64;
-    for (j, n) in hist.iter().enumerate().skip(start) {
+    for (j, n) in count.iter().enumerate().skip(start) {
         if *n > 0 {
-            gated += *n as f64 * energies[j];
+            gated += energy[j];
             gated_count += n;
         }
     }
@@ -226,15 +233,51 @@ fn integrated_lufs(sums: &[Vec<f64>], w: &[f64], chunk_len: usize, chunks: usize
     energy_to_lufs(gated / gated_count as f64)
 }
 
-/// loudness range of the first `chunks` chunks. 3 s windows every 100 ms,
-/// gated at -70 and at -20 lu below the mean, then the 10th and 95th
-/// percentile.
-fn range_lu(sums: &[Vec<f64>], w: &[f64], chunk_len: usize, chunks: usize) -> f64 {
-    if chunks < RANGE_FIRST_END {
-        return 0.0;
+/// the loudest finished 400 ms block, lufs. the momentary reading of the
+/// standard, over the whole file up to `chunks`.
+fn momentary_max(sums: &[Vec<f64>], w: &[f64], chunk_len: usize, chunks: usize) -> f64 {
+    if chunks < BLOCK_CHUNKS {
+        return f64::NEG_INFINITY;
     }
-    let (energies, edges) = tables();
-    let mut hist = [0u64; 1000];
+    let (_, edges) = tables();
+    let mut best = f64::NEG_INFINITY;
+    for end in BLOCK_CHUNKS..=chunks {
+        let e = block_energy(sums, w, end - BLOCK_CHUNKS, end, chunk_len);
+        if e >= edges[0] {
+            best = best.max(energy_to_lufs(e));
+        }
+    }
+    best
+}
+
+/// the loudness range and the loudest 3 s window of the first `chunks` chunks.
+/// 3 s windows every 100 ms, gated at -70 and at -20 lu below the mean, then
+/// the 10th and 95th percentile over the exact window energies, as libavfilter
+/// does.
+struct Range {
+    lra: f64,
+    low: f64,
+    high: f64,
+    short_term_max: f64,
+}
+
+impl Range {
+    fn none() -> Self {
+        Self {
+            lra: f64::NEG_INFINITY,
+            low: f64::NEG_INFINITY,
+            high: f64::NEG_INFINITY,
+            short_term_max: f64::NEG_INFINITY,
+        }
+    }
+}
+
+fn range_lu(sums: &[Vec<f64>], w: &[f64], chunk_len: usize, chunks: usize) -> Range {
+    if chunks < RANGE_FIRST_END {
+        return Range::none();
+    }
+    let (_, edges) = tables();
+    let mut windows: Vec<f64> = Vec::with_capacity(chunks / RANGE_STEP + 1);
     let mut end = RANGE_FIRST_END;
     while end <= chunks {
         let start = end.saturating_sub(RANGE_CHUNKS);
@@ -249,11 +292,37 @@ fn range_lu(sums: &[Vec<f64>], w: &[f64], chunk_len: usize, chunks: usize) -> f6
         // the window is always 3 s, the missing part counts as silence.
         let e = sum / (RANGE_CHUNKS * chunk_len) as f64;
         if e >= edges[0] {
-            hist[bin_of(e, edges)] += 1;
+            windows.push(e);
         }
         end += RANGE_STEP;
     }
-    range_from_hist(&hist, energies, edges)
+    if windows.is_empty() {
+        return Range::none();
+    }
+    let short_term_max = windows
+        .iter()
+        .fold(f64::NEG_INFINITY, |best, e| best.max(energy_to_lufs(*e)));
+    let mean = windows.iter().sum::<f64>() / windows.len() as f64;
+    let threshold = mean * 10f64.powf(RANGE_GATE / 10.0);
+    let mut kept: Vec<f64> = windows.into_iter().filter(|e| *e >= threshold).collect();
+    if kept.is_empty() {
+        return Range::none();
+    }
+    kept.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    // the index of a percentile, rounded to the nearest window and kept inside
+    // the list: the same rule libavfilter uses.
+    let at = |percentile: f64| -> usize {
+        let last = kept.len() as f64 - 1.0;
+        ((last * percentile + 0.5) as usize).min(kept.len() - 1)
+    };
+    let low = energy_to_lufs(kept[at(0.10)]);
+    let high = energy_to_lufs(kept[at(0.95)]);
+    Range {
+        lra: high - low,
+        low,
+        high,
+        short_term_max,
+    }
 }
 
 /// the true peak of every span, on all cores: the interpolation is the slow
@@ -355,9 +424,14 @@ impl Meter {
         let true_peak = self.peaks[..tiles]
             .iter()
             .fold(f64::NEG_INFINITY, |a, b| a.max(*b));
+        let range = range_lu(&self.sums, &self.w, self.chunk_len, chunks);
         Analysis {
             integrated: integrated_lufs(&self.sums, &self.w, self.chunk_len, chunks),
-            lra: range_lu(&self.sums, &self.w, self.chunk_len, chunks),
+            lra: range.lra,
+            lra_low: range.low,
+            lra_high: range.high,
+            momentary_max: momentary_max(&self.sums, &self.w, self.chunk_len, chunks),
+            short_term_max: range.short_term_max,
             true_peak,
             duration: self.duration(),
         }
@@ -390,48 +464,6 @@ pub fn analyze(samples: &[f32], channels: usize, samplerate: u32) -> Analysis {
     Meter::new(samples, channels, samplerate).full()
 }
 
-fn range_from_hist(hist: &[u64; 1000], energies: &[f64; 1000], edges: &[f64; 1001]) -> f64 {
-    let mut count = 0u64;
-    let mut mean = 0.0;
-    for (j, n) in hist.iter().enumerate() {
-        if *n > 0 {
-            count += n;
-            mean += *n as f64 * energies[j];
-        }
-    }
-    if count == 0 {
-        return 0.0;
-    }
-    let threshold = mean / count as f64 * 10f64.powf(RANGE_GATE / 10.0);
-    let start = if threshold < edges[0] {
-        0
-    } else {
-        let i = bin_of(threshold, edges);
-        if threshold > energies[i] { i + 1 } else { i }
-    };
-    let total: u64 = hist[start..].iter().sum();
-    if total == 0 {
-        return 0.0;
-    }
-    let low = ((total as f64 - 1.0) * 0.10 + 0.5) as u64;
-    let high = ((total as f64 - 1.0) * 0.95 + 0.5) as u64;
-
-    let mut acc = 0u64;
-    let mut j = start;
-    while acc <= low && j < 1000 {
-        acc += hist[j];
-        j += 1;
-    }
-    let low_energy = energies[j.saturating_sub(1)];
-    let mut j2 = j.max(start);
-    while acc <= high && j2 < 1000 {
-        acc += hist[j2];
-        j2 += 1;
-    }
-    let high_energy = energies[j2.saturating_sub(1)];
-    energy_to_lufs(high_energy) - energy_to_lufs(low_energy)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -458,15 +490,16 @@ mod tests {
     }
 
     /// ebu tech 3341 case 1: a 1 khz sine at -23 dbfs in both channels reads
-    /// -23.0 lufs.
+    /// -23.0 lufs, and the tenth it shows is -23.0 and not -22.9.
     #[test]
     fn reference_tone_reads_minus_23() {
         let a = analyze(&stereo(&sine(1000.0, -23.0, 5.0)), 2, 48_000);
         assert!(
-            (a.integrated + 23.0).abs() < 0.1,
+            (a.integrated + 23.0).abs() < 0.02,
             "integrated {}",
             a.integrated
         );
+        assert_eq!(format!("{:.1}", a.integrated), "-23.0");
         assert!((a.true_peak + 23.0).abs() < 0.1, "peak {}", a.true_peak);
         assert!(a.lra < 0.1, "lra {}", a.lra);
     }
@@ -475,7 +508,44 @@ mod tests {
     fn silence_is_gated_out() {
         let a = analyze(&vec![0.0f32; 480_000], 2, 48_000);
         assert!(a.integrated.is_infinite() && a.integrated < 0.0);
-        assert_eq!(a.lra, 0.0);
+        // no reading is not a range of zero.
+        assert!(!a.lra.is_finite(), "lra {}", a.lra);
+        assert!(!a.lra_low.is_finite() && !a.lra_high.is_finite());
+        assert!(!a.momentary_max.is_finite());
+    }
+
+    #[test]
+    fn a_file_under_one_block_has_no_numbers_but_a_peak() {
+        let a = analyze(&stereo(&sine(1000.0, -23.0, 0.2)), 2, 48_000);
+        assert!(!a.integrated.is_finite());
+        assert!(!a.lra.is_finite());
+        assert!(!a.momentary_max.is_finite());
+        assert!((a.true_peak + 23.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn momentary_and_short_term_max_follow_the_loudest_part() {
+        let mut samples = sine(1000.0, -30.0, 5.0);
+        samples.extend(sine(1000.0, -12.0, 5.0));
+        let a = analyze(&samples, 1, 48_000);
+        // mono: a -12 dbfs peak tone reads -15.0 lufs in a 400 ms block.
+        assert!((a.momentary_max + 15.0).abs() < 0.2, "{a:?}");
+        // the 3 s window that straddles the step is a little quieter than the
+        // loud part it ends in.
+        assert!(a.short_term_max <= a.momentary_max + 0.1, "{a:?}");
+        assert!(a.short_term_max > -17.0, "{a:?}");
+    }
+
+    #[test]
+    fn the_surrounds_count_and_the_lfe_does_not() {
+        assert_eq!(weights(1), vec![1.0]);
+        assert_eq!(weights(2), vec![1.0, 1.0]);
+        assert_eq!(weights(4), vec![1.0, 1.0, 1.41, 1.41]);
+        assert_eq!(weights(5), vec![1.0, 1.0, 1.0, 1.41, 1.41]);
+        assert_eq!(weights(6), vec![1.0, 1.0, 1.0, 0.0, 1.41, 1.41]);
+        // 7.1: the lfe is fourth, and the back and side pairs both count.
+        assert_eq!(weights(7), vec![1.0, 1.0, 1.0, 0.0, 1.41, 1.41, 1.41]);
+        assert_eq!(weights(8), vec![1.0, 1.0, 1.0, 0.0, 1.41, 1.41, 1.41, 1.41]);
     }
 
     #[test]
@@ -484,12 +554,6 @@ mod tests {
         let m = analyze(&mono, 1, 48_000);
         let s = analyze(&stereo(&mono), 2, 48_000);
         assert!((s.integrated - m.integrated - 3.01).abs() < 0.12);
-    }
-
-    #[test]
-    fn short_term_has_one_value_per_100ms() {
-        let st = short_term(&sine(1000.0, -20.0, 3.0), 1, 48_000);
-        assert_eq!(st.len(), 30);
     }
 
     #[test]

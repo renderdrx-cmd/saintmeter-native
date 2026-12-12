@@ -6,7 +6,76 @@ Every number below was produced by a run on this machine, in
 `tests/audit_reference.rs` and `tests/audit_timing.rs`, unless a file and
 function are named instead.
 
-Nothing in `src/` was changed for this audit.
+Nothing in `src/` was changed for this audit. The fixes below came in
+version 0.1.11, in a later turn.
+
+## 0. Status after the 0.1.11 fixes
+
+Every number here was measured with `tests/audit_reference.rs`, before and
+after the change, on the same machine. ffmpeg 9.0.2 is the reference.
+
+| item | before | after |
+| --- | --- | --- |
+| integrated, -23.0 LUFS reference tone | -22.9500, shown **-22.9** | -22.9900, shown **-23.0** |
+| integrated, 1 kHz at 0 dBFS peak | +0.0500 | +0.0100 |
+| 7.1, tone in the back pair only | -inf (`–`) | **-18.50** (ffmpeg -18.5) |
+| LRA, 0.2 s tone | 0.00 | `–` (no reading) |
+| verdict, 0.2 s tone or silence | "too quiet" in the warning colour | "no reading, file too short" / "no reading, the file is silent", faint grey |
+| saved text, verdict with no reading | "quiet, -inf LU below the target" | "Verdict: no reading, the file is too short for one 400 ms block" |
+| saved text, curve header | `Time  Loudness` | `Time  Integrated so far`, with a sentence that says what it is |
+| true peak, -23.0 tone | -23.00 | -23.00 |
+| true peak, 1 kHz at 0 dBFS | 0.00 | 0.00 |
+| true peak, clipped sine (2.5x) | +0.16 | +0.17 (ffmpeg +0.2) |
+| true peak, fs/4 at 48 kHz | -6.00 | -5.91 |
+| true peak, first sample of a file | not interpolated | interpolated: fs/4 tone at sample zero -5.93 (ffmpeg -5.4, analytic -6.02) |
+| momentary max, short-term max | absent | in the saved text, e.g. -22.99 / -22.99 LUFS for the -23 tone |
+| sample peak, peak to loudness, LRA low and high, standard line | absent | in the saved text |
+
+What changed, in the code:
+
+- `src/loudness/mod.rs` `integrated_lufs()` keeps a real energy sum per
+  histogram bin and builds the gated mean from it. E1 is closed.
+- `src/loudness/mod.rs` `range_lu()` now collects the exact 3 s window
+  energies, gates them, sorts them and takes the rounded percentile index.
+  E2 is closed for the LRA values themselves.
+- `src/loudness/mod.rs` `weights()` gives every surround channel 1.41 (back and
+  side alike), keeps the LFE at 0, and keeps quad and 5.0 as they were. E3 is
+  closed. A unit test pins all eight channel counts.
+- `src/loudness/mod.rs` `range_lu()` returns `-inf` and `Range::none()` when
+  there is no window or no gated window. E5 is closed.
+- `src/app.rs` `basic()` and `save()` build the verdict only from a finite
+  integrated value; a short file and a silent file get a plain line in
+  `text_faint` instead of a warning. E4 is closed.
+- `src/report.rs` `document()` labels the curve, and prints the momentary max,
+  the short-term max, the sample peak, the peak to loudness ratio, the LRA low
+  and high, and the standard with the LFE note. E6 and the gaps in section 6
+  are closed.
+- `src/loudness/peak.rs` interpolates the first and last samples (zero padding,
+  full kernel normalisation), and the `LIFT` term is gone: it exists only to
+  match ffmpeg's resampler, and with it a clean tone read 0.01-0.02 dB off its
+  own level. See P2 below for what the edge change costs.
+- `short_term()` is deleted (it was dead code); the momentary maximum of the
+  400 ms blocks and the short-term maximum of the 3 s windows are computed in
+  `src/loudness/mod.rs` and reach the product only through the saved text.
+
+### P1, the LRA difference, explained
+
+The 0.4 LU difference is one window index, not a wrong gate. On the test
+signal (10 s at -60 dBFS, then 10 s at -9 dBFS) ffmpeg reports low -13.8 LUFS
+and high -9.0; ours reports low -13.35 and high -8.99. The transition between
+the two levels is only about ten 3 s windows, and they are spaced 0.4 to
+0.5 LU apart (-23.8, -20.8, -19.0, -17.7, -16.8, -16.0, -15.3, -14.7, -14.2,
+-13.8, ...), so moving the 10th percentile by one window moves the low end by
+0.4 LU. ffmpeg takes its percentiles from a 0.1 LU histogram and picks the bin
+where the running count passes the index; we take the exact value of the window
+at the same index. Our number is the exact tenth percentile of the exact
+population, which is what EBU Tech 3342 describes; ffmpeg's is the same rule
+applied to a binned population. On a dense distribution both agree: a 4 s
+step of 15 LU reads 15.00 LU for us and 15.0 for ffmpeg, and the 10 s stepped
+test in `tests/loudness_ffmpeg.rs` stays inside 0.1 LU. Neither reading is
+wrong; the honest fix is to keep the exact percentile and to say that a single
+loud step in an otherwise steady track can differ by up to one window from a
+histogram based meter.
 
 ## 1. Overall verdict
 
@@ -153,6 +222,15 @@ misses this case.
 
 ### P2. True peak is not the ITU filter, so the last digit is implementation dependent
 
+*(0.1.11: the `LIFT` term is removed and the first and last samples are
+interpolated. On clean tones the reading is now the tone's own level to
+0.01 dB. The filter is still not the ITU one, and covering the edges means a
+file that starts or ends abruptly now rings on its own step: a 12 kHz tone that
+starts at full level at sample zero reads -5.67 where the steady part is -6.02,
+and ffmpeg reads -5.4 for the same file. A truncated Nyquist square at the end
+of a file reads -1.65, which is an artifact of a signal that cannot exist in
+band limited audio.)*
+
 Place: `src/loudness/peak.rs`: a 129-tap Kaiser-windowed sinc (beta 9), 1024
 phases, each phase normalised to unity gain, plus a `LIFT` term of 0.03 that
 the comments describe as a calibration against ffmpeg's resampler.
@@ -212,6 +290,9 @@ in the product. For a loudness meter, momentary (400 ms) and short-term (3 s)
 are the two numbers engineers watch while the track plays.
 
 ### P8. The window is blocked for seconds while the true peak is computed
+
+*(Still open in 0.1.11. The edge fix adds no measurable time: 10 min of stereo
+still builds the metre in about 5 s.)*
 
 `src/loudness/mod.rs`, `Meter::new()` builds every true peak tile before the
 first number appears. Measured in release mode:

@@ -412,10 +412,19 @@ impl App {
             genre: genre.name,
             target: genre.target,
             tolerance: genre.tolerance,
-            verdict: Verdict::from_diff(analysis.integrated - genre.target, genre.tolerance),
+            // a track without a reading has no verdict either.
+            verdict: analysis
+                .integrated
+                .is_finite()
+                .then(|| Verdict::from_diff(analysis.integrated - genre.target, genre.tolerance)),
             integrated: analysis.integrated,
             true_peak: analysis.true_peak,
+            sample_peak: 20.0 * crate::loudness::peak::sample_peak(&track.samples).log10(),
+            momentary_max: analysis.momentary_max,
+            short_term_max: analysis.short_term_max,
             lra: analysis.lra,
+            lra_low: analysis.lra_low,
+            lra_high: analysis.lra_high,
             duration: analysis.duration,
             sample_rate: track.sample_rate,
             channels: track.channels,
@@ -968,7 +977,12 @@ impl App {
         }
 
         let genre = &GENRES[self.genre.min(GENRES.len() - 1)];
-        let verdict = Verdict::from_diff(live.integrated - genre.target, genre.tolerance);
+        // no reading is not a verdict: a short or silent file says so in plain
+        // words instead of being called quiet.
+        let verdict = live
+            .integrated
+            .is_finite()
+            .then(|| Verdict::from_diff(live.integrated - genre.target, genre.tolerance));
 
         // genre row: tag, name, target and tolerance on the right.
         let genre_y = top + 68.0;
@@ -1066,16 +1080,17 @@ impl App {
         );
 
         // one word under the chart.
-        let color = if verdict.is_warn() {
-            c.warn
-        } else {
-            c.text_soft
+        let (word, color) = match verdict {
+            Some(v) if v.is_warn() => (v.word(), c.warn),
+            Some(v) => (v.word(), c.text_soft),
+            None if live.duration < 0.4 => ("no reading, file too short", c.text_faint),
+            None => ("no reading, the file is silent", c.text_faint),
         };
         theme::centered(
             painter,
             content.center().x,
             chart.bottom() + 12.0,
-            verdict.word(),
+            word,
             13.0,
             color,
         );
