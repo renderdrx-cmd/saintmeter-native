@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
 
 PackageIdentifier: renderdrx-cmd.saintmeter
 PackageVersion: 1.0.0
@@ -29,4 +29,4 @@ ReleaseNotes: |-
   to open a file, and a long file measured without freezing the window.
 ReleaseNotesUrl: https://github.com/renderdrx-cmd/saintmeter-native/releases/tag/v1.0.0
 ManifestType: defaultLocale
-ManifestVersion: 1.6.0
+ManifestVersion: 1.28.0
