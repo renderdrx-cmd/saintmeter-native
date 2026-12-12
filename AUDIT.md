@@ -517,6 +517,19 @@ and a 5.1 file from EBU Tech 3344.
     file case and the EBU 3341/3342/3344 sets, all against ffmpeg or against
     the published expected values.
 
+## 9. What this audit did not check
+
+- macOS at all: no build, no menu, no file dialogs, no numbers.
+- Real playback on any streaming service, and the actual gain each service
+  applies; the streaming section is documentation research, not measurement.
+- Sample rates above 96 kHz, files with more than 8 channels, and channel
+  masks in WAV, AIFF, CAF, MP3, AAC, ALAC, Vorbis or FLAC containers. The
+  decoder (`src/audio/decode.rs`) hands over channel count and order without
+  normalising the layout, which is P5.
+- Long term stability: memory and time on tracks longer than 10 minutes.
+- The graphic output: every number in this report came from the engine or
+  ffmpeg, not from reading the screen.
+
 ## 10. 1.0.0, the final numbers and what is still open
 
 1.0.0 was cut from the numbers below. each line comes from
@@ -574,16 +587,3 @@ a 12 core windows machine, on 2026-12-12.
 
 Everything else in sections 2 and 3 is closed: E1 to E6, and P1, P2, P3, P8 and
 P9 by measurement or by a plain statement of what the number is.
-
-## 9. What this audit did not check
-
-- macOS at all: no build, no menu, no file dialogs, no numbers.
-- Real playback on any streaming service, and the actual gain each service
-  applies; the streaming section is documentation research, not measurement.
-- Sample rates above 96 kHz, files with more than 8 channels, and channel
-  masks in WAV, AIFF, CAF, MP3, AAC, ALAC, Vorbis or FLAC containers. The
-  decoder (`src/audio/decode.rs`) hands over channel count and order without
-  normalising the layout, which is P5.
-- Long term stability: memory and time on tracks longer than 10 minutes.
-- The graphic output: every number in this report came from the engine or
-  ffmpeg, not from reading the screen.
