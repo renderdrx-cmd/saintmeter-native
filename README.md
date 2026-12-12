@@ -2,12 +2,12 @@
 
 ## download
 
-version 0.1.1, windows and mac.
+version 0.1.2, windows and mac.
 
-- [saintmeter-0.1.1-windows-x64.exe](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.1/saintmeter-0.1.1-windows-x64.exe) - the app itself, one file, nothing to install.
-- [saintmeter-0.1.1-windows-x64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.1/saintmeter-0.1.1-windows-x64.zip) - the same exe in a zip.
-- [saintmeter-0.1.1-macos-arm64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.1/saintmeter-0.1.1-macos-arm64.zip) - holds `saintmeter.app` for apple silicon, drag it to applications.
-- [saintmeter-0.1.1-macos-x64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.1/saintmeter-0.1.1-macos-x64.zip) - the same app for intel macs.
+- [saintmeter-0.1.1-windows-x64.exe](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.2/saintmeter-0.1.2-windows-x64.exe) - the app itself, one file, nothing to install.
+- [saintmeter-0.1.1-windows-x64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.2/saintmeter-0.1.2-windows-x64.zip) - the same exe in a zip.
+- [saintmeter-0.1.1-macos-arm64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.2/saintmeter-0.1.2-macos-arm64.zip) - holds `saintmeter.app` for apple silicon, drag it to applications.
+- [saintmeter-0.1.1-macos-x64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.2/saintmeter-0.1.2-macos-x64.zip) - the same app for intel macs.
 
 the build is not notarized: on mac, right click the app and choose open the first time.
 
@@ -47,8 +47,14 @@ and mac intel.
 - reference track with the difference to the main track
 - streaming changes per service
 - playback with the space bar
+- shortcuts: every key but space can be changed in the settings
 - settings: theme, tooltips, updates, report, uninstall
 - history of the last measurements, kept between starts
+
+## roadmap
+
+- 0.1.2: shortcuts. play stays on space, every other key is yours to set.
+- next two: history, then uninstall.
 
 ## measure
 

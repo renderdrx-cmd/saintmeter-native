@@ -91,6 +91,12 @@ impl Player {
         }
     }
 
+    /// drop the track: nothing to play until a new file loads.
+    pub fn clear(&mut self) {
+        self.stream = None;
+        self.shared = None;
+    }
+
     pub fn stop(&mut self) {
         if let Some(shared) = &self.shared {
             shared.playing.store(false, Ordering::Relaxed);

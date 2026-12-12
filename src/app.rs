@@ -10,7 +10,7 @@ use crate::history;
 use crate::loudness::{Analysis, Meter};
 use crate::model::{GENRES, SERVICES, Verdict, service_text};
 use crate::report;
-use crate::settings::{self, Settings};
+use crate::settings::{self, Action, Binding, Settings, Shortcuts};
 use crate::ui::theme::{self, Theme};
 use crate::update::{self, Update};
 use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2};
@@ -38,11 +38,11 @@ const LIST_FONT: f32 = 11.0;
 
 /// the settings panel under the gear, and the thin lines between its groups.
 const PANEL_W: f32 = 250.0;
-const PANEL_H: f32 = 258.0;
+const PANEL_H: f32 = 440.0;
 const PANEL_PAD: f32 = 14.0;
 const RULE_1: f32 = 98.0;
-const RULE_2: f32 = 152.0;
-const RULE_3: f32 = 210.0;
+const RULE_2: f32 = 276.0;
+const RULE_3: f32 = 336.0;
 
 /// how long the app shows a line before it acts on it.
 const LEAVE_AFTER: Duration = Duration::from_secs(3);
@@ -118,6 +118,8 @@ pub struct App {
     /// what the app keeps between starts: genre, theme, tooltips.
     settings: Settings,
     settings_open: bool,
+    /// the action whose row waits for a key press.
+    capturing: Option<Action>,
     /// the last readings, newest first.
     history: Vec<history::Entry>,
     /// the palette in use, so a change of the os theme is noticed.
@@ -158,6 +160,7 @@ impl App {
             genre_open: false,
             settings,
             settings_open: false,
+            capturing: None,
             history: history::load(),
             dark,
             update: Update::Checking,
@@ -259,6 +262,49 @@ impl App {
             let _ = tx.send(result);
         });
         self.pending.push(Pending { slot, rx });
+    }
+
+    /// what one shortcut does.
+    fn run(&mut self, action: Action, ctx: &egui::Context) {
+        match action {
+            Action::OpenFile => self.pick(Slot::Main),
+            Action::Swap => self.swap(),
+            Action::Basic => self.tab = Tab::Basic,
+            Action::Advanced => self.tab = Tab::Advanced,
+            Action::Settings => {
+                self.settings_open = !self.settings_open;
+                if !self.settings_open {
+                    self.capturing = None;
+                }
+            }
+            Action::Theme => {
+                let theme = match self.settings.theme {
+                    Theme::Dark => Theme::Light,
+                    Theme::Light => Theme::System,
+                    Theme::System => Theme::Dark,
+                };
+                let dark = dark_for(ctx, theme);
+                self.apply_theme(ctx, theme, dark);
+            }
+        }
+    }
+
+    /// the main track and the reference change places. the player follows the
+    /// track that is now the main one.
+    fn swap(&mut self) {
+        // a file that is still being read belongs to its slot, so it stays put.
+        if (!self.pending.is_empty())
+            || (self.main.track.is_none() && self.reference.track.is_none())
+        {
+            return;
+        }
+        std::mem::swap(&mut self.main, &mut self.reference);
+        match self.main.track.as_ref() {
+            Some(track) => self.player.load(track),
+            None => self.player.clear(),
+        }
+        self.live = self.main.measure.as_ref().map(|m| m.full);
+        self.live_at = 0.0;
     }
 
     fn pick(&mut self, slot: Slot) {
@@ -386,17 +432,33 @@ impl eframe::App for App {
             }
         }
 
-        let (space, open_key) = ui.ctx().input(|i| {
-            (
-                i.key_pressed(egui::Key::Space),
-                i.modifiers.command && i.key_pressed(egui::Key::O),
-            )
-        });
-        if space {
-            self.player.toggle();
+        // a row in the settings waits for a key. that key is taken out of the
+        // input, so no shortcut and no panel acts on it twice.
+        let capturing = self.capturing;
+        if let Some(action) = capturing
+            && let Some((key, command)) = take_key(ui.ctx())
+        {
+            if key == egui::Key::Escape {
+                self.capturing = None;
+            } else if !settings::reserved(key) {
+                self.settings
+                    .shortcuts
+                    .assign(action, Binding { key, command });
+                self.save_settings();
+                self.capturing = None;
+            }
         }
-        if open_key {
-            self.pick(Slot::Main);
+
+        // space plays. it keeps that job, and no action can take it.
+        if capturing.is_none() {
+            if ui.ctx().input(|i| i.key_pressed(egui::Key::Space)) {
+                self.player.toggle();
+            }
+            for action in Action::ALL {
+                if binding_pressed(ui.ctx(), self.settings.shortcuts.get(action)) {
+                    self.run(action, ui.ctx());
+                }
+            }
         }
 
         let (hovered_files, dropped) = ui
@@ -472,6 +534,9 @@ impl App {
         }
         if resp.clicked() {
             self.settings_open = !self.settings_open;
+            if !self.settings_open {
+                self.capturing = None;
+            }
         }
         let tint = if resp.hovered() { c.text } else { c.text_muted };
         let image_rect = Rect::from_center_size(rect.center(), Vec2::splat(15.0));
@@ -485,7 +550,8 @@ impl App {
                 tint,
             );
         }
-        theme::tip(resp, "settings", None);
+        let key = key_text(self.settings.shortcuts.get(Action::Settings));
+        theme::tip(resp, "settings", Some(&key));
     }
 
     fn header(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, inner: Rect) {
@@ -565,7 +631,8 @@ impl App {
         if resp.clicked() {
             self.pick(Slot::Main);
         }
-        theme::tip(resp, "open file", Some("ctrl+o"));
+        let key = key_text(self.settings.shortcuts.get(Action::OpenFile));
+        theme::tip(resp, "open file", Some(&key));
     }
 
     fn tabs(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, inner: Rect, y: f32) {
@@ -603,11 +670,12 @@ impl App {
             if resp.clicked() {
                 self.tab = tab;
             }
-            let tip = match tab {
-                Tab::Basic => "basic view",
-                Tab::Advanced => "advanced view",
+            let (tip, action) = match tab {
+                Tab::Basic => ("basic view", Action::Basic),
+                Tab::Advanced => ("advanced view", Action::Advanced),
             };
-            theme::tip(resp, tip, None);
+            let key = key_text(self.settings.shortcuts.get(action));
+            theme::tip(resp, tip, Some(&key));
             x += w + 18.0;
         }
     }
@@ -891,6 +959,16 @@ impl App {
         let current = self.settings.theme;
         let tips = self.settings.tooltips;
         let asking = self.asking;
+        let capturing = self.capturing;
+        let keys: Vec<(&str, String)> = Action::ALL
+            .iter()
+            .map(|action| {
+                (
+                    action.label(),
+                    key_text(self.settings.shortcuts.get(*action)),
+                )
+            })
+            .collect();
         // one small line for the answer of the last action: the update, or a
         // mail that did not open.
         let (line, release) = match self.mail_failed {
@@ -904,6 +982,7 @@ impl App {
         );
         let mut picked_theme = None;
         let mut picked_tips = None;
+        let mut picked_key = None;
         let mut click = PanelClick::None;
         egui::Area::new(egui::Id::unique("settings panel"))
             .order(egui::Order::Foreground)
@@ -945,23 +1024,86 @@ impl App {
                 let tips_on = [("off", !tips), ("on", tips)];
                 choose(ui, &p, area, left, 74.0, &tips_on, &mut picked_tips);
 
+                // shortcuts: play first, on space and not for sale, then one
+                // row per action. the key on the right waits for a click, then
+                // for the next key.
+                theme::tracked(
+                    &p,
+                    Pos2::new(left, y(110.0)),
+                    "shortcuts",
+                    9.0,
+                    c.text_faint,
+                    theme::TRACK_LABEL,
+                );
+                theme::text(
+                    &p,
+                    Pos2::new(left, y(124.0)),
+                    "play / stop",
+                    11.0,
+                    c.text_muted,
+                );
+                let space_w = theme::text_width(&p, "space", 11.0);
+                theme::text(
+                    &p,
+                    Pos2::new(right - space_w, y(124.0)),
+                    "space",
+                    11.0,
+                    c.text_faint,
+                );
+                for (i, (label, key)) in keys.iter().enumerate() {
+                    let dy = 144.0 + i as f32 * 20.0;
+                    let action = Action::ALL[i];
+                    let waiting = capturing == Some(action);
+                    let text = if waiting { "press a key" } else { key.as_str() };
+                    theme::text(&p, Pos2::new(left, y(dy)), label, 11.0, c.text_muted);
+                    let w = theme::text_width(&p, text, 11.0);
+                    let hit = Rect::from_min_size(
+                        Pos2::new(right - w - 8.0, y(dy) - 4.0),
+                        Vec2::new(w + 11.0, 19.0),
+                    );
+                    let resp = ui.interact(hit, ui.scope_id().with(("key", i)), Sense::click());
+                    let color = if waiting || resp.hovered() {
+                        c.text
+                    } else {
+                        c.text_dim
+                    };
+                    theme::text(&p, Pos2::new(right - w, y(dy)), text, 11.0, color);
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if resp.clicked() {
+                        picked_key = Some(action);
+                    }
+                }
+                if capturing.is_some() {
+                    theme::text(
+                        &p,
+                        Pos2::new(left, y(260.0)),
+                        "escape cancels",
+                        10.0,
+                        c.text_ghost,
+                    );
+                } else if row(ui, &p, area, left, 260.0, "reset shortcuts", c.text_muted) {
+                    click = PanelClick::ResetShortcuts;
+                }
+
                 // the rows that act, one per line.
-                if row(ui, &p, area, left, 108.0, "check for updates", c.text_dim) {
+                if row(ui, &p, area, left, 290.0, "check for updates", c.text_dim) {
                     click = PanelClick::Check;
                 }
                 // the answer, small, under that row.
-                theme::text(&p, Pos2::new(left, y(130.0)), &line, 10.0, c.text_faint);
+                theme::text(&p, Pos2::new(left, y(312.0)), &line, 10.0, c.text_faint);
                 if let Some(url) = &release {
                     let w = theme::text_width(&p, "open", 10.0);
                     let hit = Rect::from_min_size(
-                        Pos2::new(right - w - 3.0, y(126.0)),
+                        Pos2::new(right - w - 3.0, y(308.0)),
                         Vec2::new(w + 6.0, 18.0),
                     );
                     let resp = ui.interact(hit, ui.scope_id().with("open release"), Sense::click());
                     let color = if resp.hovered() { c.text } else { c.text_dim };
-                    theme::text(&p, Pos2::new(right - w, y(130.0)), "open", 10.0, color);
+                    theme::text(&p, Pos2::new(right - w, y(312.0)), "open", 10.0, color);
                     p.line_segment(
-                        [Pos2::new(right - w, y(140.0)), Pos2::new(right, y(140.0))],
+                        [Pos2::new(right - w, y(322.0)), Pos2::new(right, y(322.0))],
                         Stroke::new(1.0, c.line_input),
                     );
                     if resp.hovered() {
@@ -972,10 +1114,10 @@ impl App {
                     }
                 }
 
-                if row(ui, &p, area, left, 164.0, "report", c.text_dim) {
+                if row(ui, &p, area, left, 348.0, "report", c.text_dim) {
                     click = PanelClick::Report;
                 }
-                if row(ui, &p, area, left, 186.0, "feedback", c.text_dim) {
+                if row(ui, &p, area, left, 368.0, "feedback", c.text_dim) {
                     click = PanelClick::Feedback;
                 }
 
@@ -988,18 +1130,18 @@ impl App {
                     let cancel_x = yes_x - 16.0 - cancel_w;
                     let room = cancel_x - left - 14.0;
                     let question = theme::fit(&p, "remove settings and history?", 10.0, room);
-                    theme::text(&p, Pos2::new(left, y(221.0)), &question, 10.0, c.text_faint);
-                    if row(ui, &p, area, cancel_x, 220.0, "cancel", c.text) {
+                    theme::text(&p, Pos2::new(left, y(393.0)), &question, 10.0, c.text_faint);
+                    if row(ui, &p, area, cancel_x, 392.0, "cancel", c.text) {
                         click = PanelClick::Cancel;
                     }
-                    if row(ui, &p, area, yes_x, 220.0, "yes", c.text_muted) {
+                    if row(ui, &p, area, yes_x, 392.0, "yes", c.text_muted) {
                         click = PanelClick::Yes;
                     }
-                } else if row(ui, &p, area, left, 220.0, "uninstall", c.text_muted) {
+                } else if row(ui, &p, area, left, 392.0, "uninstall", c.text_muted) {
                     click = PanelClick::AskUninstall;
                 }
 
-                theme::text(&p, Pos2::new(left, y(242.0)), &version, 9.0, c.text_ghost);
+                theme::text(&p, Pos2::new(left, y(418.0)), &version, 9.0, c.text_ghost);
             });
 
         match click {
@@ -1020,6 +1162,11 @@ impl App {
                 self.mail_failed = (!sent).then(Instant::now);
             }
             PanelClick::AskUninstall => self.asking = true,
+            PanelClick::ResetShortcuts => {
+                self.settings.shortcuts = Shortcuts::default();
+                self.capturing = None;
+                self.save_settings();
+            }
             PanelClick::Cancel => self.asking = false,
             PanelClick::Yes => {
                 settings::remove();
@@ -1039,6 +1186,9 @@ impl App {
             theme::set_tooltips(self.settings.tooltips);
             self.save_settings();
         }
+        if let Some(action) = picked_key {
+            self.capturing = Some(action);
+        }
         let click = ui.ctx().input(|i| i.pointer.any_click());
         let inside = ui
             .ctx()
@@ -1049,6 +1199,7 @@ impl App {
         if escape || (click && !inside) {
             self.settings_open = false;
             self.asking = false;
+            self.capturing = None;
         }
     }
 
@@ -1526,6 +1677,7 @@ enum PanelClick {
     AskUninstall,
     Cancel,
     Yes,
+    ResetShortcuts,
 }
 
 /// one row of choices: the current one in the bright color, the rest muted.
@@ -1593,6 +1745,46 @@ fn row(
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     resp.clicked()
+}
+
+/// the first key press in this frame, taken out of the input so nothing else
+/// acts on it. returns the key and whether the command key was held.
+fn take_key(ctx: &egui::Context) -> Option<(egui::Key, bool)> {
+    ctx.input_mut(|i| {
+        let at = i
+            .events
+            .iter()
+            .position(|e| matches!(e, egui::Event::Key { pressed: true, .. }))?;
+        match i.events.remove(at) {
+            egui::Event::Key { key, modifiers, .. } => Some((key, modifiers.command)),
+            _ => None,
+        }
+    })
+}
+
+/// true when that key went down this frame, with the command key in the state
+/// the binding asks for. a held key does not fire again.
+fn binding_pressed(ctx: &egui::Context, binding: Binding) -> bool {
+    ctx.input(|i| {
+        i.events.iter().any(|e| {
+            matches!(e, egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. }
+                if *key == binding.key && modifiers.command == binding.command)
+        })
+    })
+}
+
+/// the binding as the list and the tips show it: ctrl+o, o, down.
+fn key_text(binding: Binding) -> String {
+    let name = binding.key.name().to_lowercase();
+    if !binding.command {
+        return name;
+    }
+    let prefix = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    format!("{prefix}+{name}")
 }
 
 fn fmt_db(v: f64) -> String {

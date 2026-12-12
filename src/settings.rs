@@ -2,18 +2,175 @@
 
 use std::path::{Path, PathBuf};
 
+use eframe::egui::Key;
+
 use crate::model::DEFAULT_GENRE;
 use crate::ui::theme::Theme;
 
 /// the file name, inside the app data folder.
 const FILE: &str = "settings";
 
+/// one thing a key can do. play is not here: space stays fixed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    OpenFile,
+    Swap,
+    Basic,
+    Advanced,
+    Settings,
+    Theme,
+}
+
+impl Action {
+    /// every action the user can give a key to, in the order the list shows
+    /// them.
+    pub const ALL: [Action; 6] = [
+        Action::OpenFile,
+        Action::Swap,
+        Action::Basic,
+        Action::Advanced,
+        Action::Settings,
+        Action::Theme,
+    ];
+
+    /// the name in the shortcuts list.
+    pub fn label(self) -> &'static str {
+        match self {
+            Action::OpenFile => "open file",
+            Action::Swap => "swap track and reference",
+            Action::Basic => "basic view",
+            Action::Advanced => "advanced view",
+            Action::Settings => "settings",
+            Action::Theme => "theme",
+        }
+    }
+
+    /// the name in the settings file. one word, so a line stays short.
+    fn id(self) -> &'static str {
+        match self {
+            Action::OpenFile => "open",
+            Action::Swap => "swap",
+            Action::Basic => "basic",
+            Action::Advanced => "advanced",
+            Action::Settings => "settings",
+            Action::Theme => "theme",
+        }
+    }
+
+    fn from_id(id: &str) -> Option<Action> {
+        Action::ALL.into_iter().find(|a| a.id() == id)
+    }
+
+    fn default_binding(self) -> Binding {
+        match self {
+            Action::OpenFile => Binding::with_command(Key::O),
+            Action::Swap => Binding::new(Key::S),
+            Action::Basic => Binding::new(Key::Num1),
+            Action::Advanced => Binding::new(Key::Num2),
+            Action::Settings => Binding::with_command(Key::Comma),
+            Action::Theme => Binding::new(Key::T),
+        }
+    }
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// the keys that keep their job: space plays, escape cancels.
+pub fn reserved(key: Key) -> bool {
+    matches!(key, Key::Space | Key::Escape)
+}
+
+/// one key, and whether it needs the command key: ctrl on windows, cmd on mac.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Binding {
+    pub key: Key,
+    pub command: bool,
+}
+
+impl Binding {
+    const fn new(key: Key) -> Self {
+        Self {
+            key,
+            command: false,
+        }
+    }
+
+    const fn with_command(key: Key) -> Self {
+        Self { key, command: true }
+    }
+
+    /// the words in the settings file: o, command+o, down.
+    fn text(self) -> String {
+        if self.command {
+            format!("command+{}", self.key.name())
+        } else {
+            self.key.name().to_string()
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        let (command, key) = match value.strip_prefix("command+") {
+            Some(rest) => (true, rest),
+            None => (false, value),
+        };
+        Some(Self {
+            key: Key::from_name(key)?,
+            command,
+        })
+    }
+}
+
+/// one key per action. every action always has a key, so a row is never empty.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shortcuts {
+    bindings: [Binding; 6],
+}
+
+impl Default for Shortcuts {
+    fn default() -> Self {
+        Self {
+            bindings: Action::ALL.map(Action::default_binding),
+        }
+    }
+}
+
+impl Shortcuts {
+    pub fn get(&self, action: Action) -> Binding {
+        self.bindings[action.index()]
+    }
+
+    fn set(&mut self, action: Action, binding: Binding) {
+        self.bindings[action.index()] = binding;
+    }
+
+    /// give one action a key. a key that another action holds changes places
+    /// with the old key, so no key ever sits on two rows. space and escape
+    /// stay where they are.
+    pub fn assign(&mut self, action: Action, binding: Binding) -> bool {
+        if reserved(binding.key) {
+            return false;
+        }
+        let holder = Action::ALL
+            .into_iter()
+            .find(|other| *other != action && self.get(*other) == binding);
+        if let Some(holder) = holder {
+            let old = self.get(action);
+            self.set(holder, old);
+        }
+        self.set(action, binding);
+        true
+    }
+}
+
 /// everything the app remembers, with the defaults it starts from.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub genre: usize,
     pub theme: Theme,
     pub tooltips: bool,
+    pub shortcuts: Shortcuts,
 }
 
 impl Default for Settings {
@@ -22,6 +179,7 @@ impl Default for Settings {
             genre: DEFAULT_GENRE,
             theme: Theme::Dark,
             tooltips: false,
+            shortcuts: Shortcuts::default(),
         }
     }
 }
@@ -67,8 +225,15 @@ pub fn read(path: &Path) -> Settings {
         let Some((key, value)) = line.split_once('=') else {
             continue;
         };
+        let key = key.trim();
         let value = value.trim();
-        match key.trim() {
+        if let Some(id) = key.strip_prefix("shortcut.") {
+            if let (Some(action), Some(binding)) = (Action::from_id(id), Binding::parse(value)) {
+                settings.shortcuts.set(action, binding);
+            }
+            continue;
+        }
+        match key {
             "genre" => {
                 if let Ok(index) = value.parse() {
                     settings.genre = index;
@@ -114,15 +279,20 @@ pub fn write(path: &Path, settings: &Settings) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
     }
     let tooltips = if settings.tooltips { "on" } else { "off" };
-    std::fs::write(
-        path,
-        format!(
-            "genre = {}\ntheme = {}\ntooltips = {}\n",
-            settings.genre,
-            settings.theme.name(),
-            tooltips
-        ),
-    )
+    let mut text = format!(
+        "genre = {}\ntheme = {}\ntooltips = {}\n",
+        settings.genre,
+        settings.theme.name(),
+        tooltips
+    );
+    for action in Action::ALL {
+        text.push_str(&format!(
+            "shortcut.{} = {}\n",
+            action.id(),
+            settings.shortcuts.get(action).text()
+        ));
+    }
+    std::fs::write(path, text)
 }
 
 #[cfg(test)]
@@ -144,14 +314,62 @@ mod tests {
             genre: 13,
             theme: Theme::Light,
             tooltips: true,
+            ..Default::default()
         };
         write(&path, &saved).unwrap();
         assert_eq!(read(&path), saved);
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
-            "genre = 13\ntheme = light\ntooltips = on\n"
+            "genre = 13\ntheme = light\ntooltips = on\n\
+             shortcut.open = command+O\n\
+             shortcut.swap = S\n\
+             shortcut.basic = 1\n\
+             shortcut.advanced = 2\n\
+             shortcut.settings = command+Comma\n\
+             shortcut.theme = T\n"
         );
         std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn a_chosen_key_survives_a_restart() {
+        let path = temp("keys");
+        let mut settings = Settings::default();
+        settings
+            .shortcuts
+            .assign(Action::OpenFile, Binding::new(Key::F5));
+        write(&path, &settings).unwrap();
+        let again = read(&path);
+        assert_eq!(again.shortcuts.get(Action::OpenFile), Binding::new(Key::F5));
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn a_key_in_use_changes_places() {
+        let mut shortcuts = Shortcuts::default();
+        let theme = shortcuts.get(Action::Theme);
+        // t is free, so it moves to open file and leaves theme without it? no:
+        // open file takes t, and theme takes open file's old key.
+        assert!(shortcuts.assign(Action::OpenFile, Binding::new(Key::T)));
+        assert_eq!(shortcuts.get(Action::OpenFile), Binding::new(Key::T));
+        assert_eq!(shortcuts.get(Action::Theme), Binding::with_command(Key::O));
+        assert_ne!(shortcuts.get(Action::Theme), theme);
+        // no other action holds t.
+        let holders = Action::ALL
+            .into_iter()
+            .filter(|a| shortcuts.get(*a) == Binding::new(Key::T))
+            .count();
+        assert_eq!(holders, 1);
+    }
+
+    #[test]
+    fn space_and_escape_are_never_given_out() {
+        let mut shortcuts = Shortcuts::default();
+        let before = shortcuts;
+        assert!(!shortcuts.assign(Action::Swap, Binding::new(Key::Space)));
+        assert!(!shortcuts.assign(Action::Swap, Binding::new(Key::Escape)));
+        assert!(!shortcuts.assign(Action::Swap, Binding::with_command(Key::Space)));
+        assert_eq!(shortcuts, before);
     }
 
     #[test]
@@ -163,6 +381,7 @@ mod tests {
         assert_eq!(settings.genre, 13);
         assert_eq!(settings.theme, Theme::Dark);
         assert!(!settings.tooltips);
+        assert_eq!(settings.shortcuts, Shortcuts::default());
         std::fs::remove_dir_all(path.parent().unwrap()).ok();
     }
 
@@ -195,7 +414,11 @@ mod tests {
     fn junk_values_keep_the_defaults() {
         let path = temp("junk");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, "genre = loud\ntheme = neon\ntooltips = maybe\n").unwrap();
+        std::fs::write(
+            &path,
+            "genre = loud\ntheme = neon\ntooltips = maybe\nshortcut.swap = NoSuchKey\n",
+        )
+        .unwrap();
         assert_eq!(read(&path), Settings::default());
         std::fs::remove_dir_all(path.parent().unwrap()).ok();
     }
