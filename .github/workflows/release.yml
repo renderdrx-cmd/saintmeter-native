@@ -34,10 +34,22 @@ jobs:
           Copy-Item target/release/saintmeter.exe out/saintmeter.exe
           Compress-Archive -Path out/saintmeter.exe -DestinationPath "$name.zip"
           Get-ChildItem *.exe, *.zip | Select-Object Name, Length
+      - name: build the setup
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
+          # the runner carries Inno Setup; the choco line is the fallback.
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          $root = (Get-Location).Path
+          & $iscc "/DVersion=$version" "/DSourceExe=$root\target\release\saintmeter.exe" "/O$root" "installer\saintmeter.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem saintmeter-*-setup.exe | Select-Object Name, Length
       - uses: actions/upload-artifact@v4
         with:
           name: windows-x64
           path: |
+            saintmeter-*-windows-x64-setup.exe
             saintmeter-*-windows-x64.exe
             saintmeter-*-windows-x64.zip
           if-no-files-found: error
@@ -148,11 +160,19 @@ jobs:
           version="${TAG#v}"
           ls -la dist
           # the api likes to answer 500 once in a while, so try three times.
+          # the setup goes first, so it is the one a windows user reaches for.
+          files=(
+            dist/*-windows-x64-setup.exe
+            dist/*-windows-x64.exe
+            dist/*-windows-x64.zip
+            dist/*-macos-arm64.zip
+            dist/*-macos-x64.zip
+          )
           for try in 1 2 3; do
             if gh release view "$TAG" > /dev/null 2>&1; then
-              gh release upload "$TAG" dist/* --clobber && break
+              gh release upload "$TAG" "${files[@]}" --clobber && break
             else
-              gh release create "$TAG" --title "saintmeter $version" --notes-file .github/release-notes.md dist/* && break
+              gh release create "$TAG" --title "saintMeter $version" --notes-file .github/release-notes.md "${files[@]}" && break
             fi
             echo "try $try failed, waiting"; sleep 10
           done

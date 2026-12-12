@@ -2,12 +2,19 @@
 
 ## download
 
-version 0.1.8, windows and mac.
+version 0.1.9, windows and mac.
 
-- [saintmeter-0.1.8-windows-x64.exe](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.8/saintmeter-0.1.8-windows-x64.exe) - the app itself, one file, nothing to install.
-- [saintmeter-0.1.8-windows-x64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.8/saintmeter-0.1.8-windows-x64.zip) - the same exe in a zip.
-- [saintmeter-0.1.8-macos-arm64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.8/saintmeter-0.1.8-macos-arm64.zip) - holds `saintmeter.app` for apple silicon, drag it to applications.
-- [saintmeter-0.1.8-macos-x64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.8/saintmeter-0.1.8-macos-x64.zip) - the same app for intel macs.
+on windows, take the setup:
+
+- [saintmeter-0.1.9-windows-x64-setup.exe](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.9/saintmeter-0.1.9-windows-x64-setup.exe) - the normal download. it installs for your user only, without an admin prompt, at `%LOCALAPPDATA%\Programs\saintmeter`, and puts one saintMeter entry in the start menu and one line in the installed apps list.
+- [saintmeter-0.1.9-windows-x64.exe](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.9/saintmeter-0.1.9-windows-x64.exe) - the portable app, one file, nothing to install. keep it in a folder of its own: it updates itself in place.
+- [saintmeter-0.1.9-windows-x64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.9/saintmeter-0.1.9-windows-x64.zip) - the same exe in a zip.
+- [saintmeter-0.1.9-macos-arm64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.9/saintmeter-0.1.9-macos-arm64.zip) - holds `saintmeter.app` for apple silicon, drag it to applications.
+- [saintmeter-0.1.9-macos-x64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.9/saintmeter-0.1.9-macos-x64.zip) - the same app for intel macs.
+
+the setup leaves your settings alone. the uninstall in the settings panel, or
+the line in windows settings under apps, removes the program and the start menu
+entry and asks whether the settings file should go too.
 
 the build is not notarized: on mac, right click the app and choose open the first time.
 
@@ -62,7 +69,8 @@ and mac intel.
 - 0.1.6: the saved text is laid out for a person to read.
 - 0.1.7: seek on the curve and with the arrow keys, and a switch to the reference starts it.
 - 0.1.8: only space is bound at the start, and the keys live in their own window.
-- next: uninstall.
+- 0.1.9: a real windows setup, per user and without admin, and the icon inside the exe.
+- next: a dmg for mac.
 
 ## measure
 
@@ -82,7 +90,8 @@ src/loudness/        k-weighting, gating, true peak
 src/settings.rs      settings file
 src/update.rs        the update check
 src/report.rs        report mail and links
-assets/              the gear and the app icon
+assets/              the gear, the app icon and the windows ico
+installer/           the inno setup script for the windows setup
 ```
 
 ## license

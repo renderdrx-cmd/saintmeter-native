@@ -1,10 +1,14 @@
 [package]
 name = "saintmeter"
-version = "0.1.8"
+version = "0.1.9"
 edition = "2024"
 description = "loudness meter for lufs, true peak and lra. native, no webview."
 repository = "https://github.com/renderdrx-cmd/saintmeter-native"
 publish = false
+
+[target.'cfg(windows)'.build-dependencies]
+# the icon and the version block of the exe, written at build time.
+winresource = "0.1"
 
 [dependencies]
 cpal = "0.18.2"

@@ -12,7 +12,7 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
     eframe::run_native(
-        "saintmeter",
+        "saintMeter",
         options,
         Box::new(|cc| Ok(Box::new(App::new(cc)))),
     )
