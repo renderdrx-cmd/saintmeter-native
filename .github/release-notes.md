@@ -1,18 +1,31 @@
-saintmeter measures a track: lufs, true peak and lra, against a genre target.
-one file, native, no webview. your audio never leaves the device.
+saintmeter 1.0.0.
 
-a long file does not freeze the window any more. the file is read and measured
-on a worker thread that leaves a core for the window, so the window keeps
-drawing and can be dragged the whole time.
-the numbers come while the file is still measured: a faint "analysing…" line
-first, then the length, then the numbers for the part that is done, and the
-curve fills up in the advanced view. a 10 minute stereo file shows its first
-number after 0.7 s instead of 5 s.
-opening or dropping another file stops the one that runs, so two files never
-mix.
+a free loudness meter for windows and mac. open an audio file and it shows the
+integrated lufs, the true peak and the loudness range, against a genre target,
+with a reference track to compare and the change each streaming service makes.
+it is free and open source, it needs no account, and the audio file never
+leaves your computer.
 
-windows: saintmeter-0.1.13-windows-x64-setup.exe is the normal download. mac:
-saintmeter-0.1.13-macos-arm64.dmg or saintmeter-0.1.13-macos-x64.dmg.
+the way here, in a few lines:
+- the numbers are exact: the -23.0 lufs reference tone reads -23.0, not -22.9
+- 7.1 and other surround files count their back and side channels, the lfe
+  stays out, as the standard says
+- a file that is too short or silent says "no reading" instead of a verdict
+- the saved text holds the momentary and short term maxima, the sample peak,
+  the peak to loudness ratio, the loudness range with its low and high, and the
+  standard it follows
+- a click on the empty area opens the file picker
+- a dmg for mac, so the app goes into applications with one drag
+- a long file is measured without freezing the window, and its numbers come
+  while it runs
 
-not notarized: if macOS says it cannot check the developer, right click the app
-and choose open the first time.
+site: https://saintmeter.freebuff.site/
+repo and every file: https://github.com/renderdrx-cmd/saintmeter-native
+
+windows: saintmeter-1.0.0-windows-x64-setup.exe is the normal download. mac:
+saintmeter-1.0.0-macos-arm64.dmg or saintmeter-1.0.0-macos-x64.dmg.
+
+the windows build is not signed with a paid certificate: windows may say
+"windows protected your pc", choose more info, then run anyway. the mac build
+is signed ad hoc and not notarized: right click the app and choose open the
+first time.

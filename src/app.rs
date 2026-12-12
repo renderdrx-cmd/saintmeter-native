@@ -592,8 +592,9 @@ impl App {
                         };
                         finished = true;
                     }
-                    Ok(Msg::Failed(msg)) => {
-                        eprintln!("load failed: {msg}");
+                    // the file could not be read: the window says so in plain
+                    // words, and the old track is gone rather than half kept.
+                    Ok(Msg::Failed(_msg)) => {
                         let loaded = match slot {
                             Slot::Main => &mut self.main,
                             Slot::Ref => &mut self.reference,
@@ -1090,6 +1091,25 @@ impl App {
                     "analysing\u{2026}",
                     26.0,
                     c.text_dim,
+                );
+            } else if self.main.failed {
+                // a file that cannot be read is said in one line: no crash, and
+                // no empty window without a reason.
+                theme::centered(
+                    painter,
+                    cx,
+                    cy - 18.0,
+                    "this file cannot be read",
+                    26.0,
+                    c.text_dim,
+                );
+                theme::centered(
+                    painter,
+                    cx,
+                    cy + 16.0,
+                    "try wav, mp3, aiff, flac, ogg or m4a",
+                    9.0,
+                    c.text_ghost,
                 );
             } else {
                 theme::centered(painter, cx, cy - 18.0, "drop a file", 26.0, c.text_dim);
@@ -2022,6 +2042,17 @@ impl App {
                     chart.center().x,
                     chart.center().y - 14.0,
                     "analysing\u{2026}",
+                    12.0,
+                    c.text_faint,
+                );
+                return;
+            }
+            if self.main.failed {
+                theme::centered(
+                    painter,
+                    chart.center().x,
+                    chart.center().y - 14.0,
+                    "this file cannot be read",
                     12.0,
                     c.text_faint,
                 );

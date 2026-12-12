@@ -517,6 +517,64 @@ and a 5.1 file from EBU Tech 3344.
     file case and the EBU 3341/3342/3344 sets, all against ffmpeg or against
     the published expected values.
 
+## 10. 1.0.0, the final numbers and what is still open
+
+1.0.0 was cut from the numbers below. each line comes from
+`cargo test --release --test audit_reference -- --nocapture` (ours, next to
+ffmpeg 9.0.2) and `cargo test --release --test audit_timing -- --nocapture`, on
+a 12 core windows machine, on 2026-12-12.
+
+| signal | ours | ffmpeg |
+| --- | --- | --- |
+| -23.0 lufs tone, stereo | I -22.99, TP -23.00 | I -23.0, TP -23.0 |
+| 1 khz at 0 dbfs, stereo | I +0.01, TP 0.00 | I 0.0, TP 0.0 |
+| -23.0 tone, mono | I -26.00 | I -26.0 |
+| 7.1, tone in the back pair | I -18.50 | I -18.5 |
+| 5.1, loud front plus lfe | I -15.35, TP -0.92 | I -15.4, TP -0.9 |
+| lra step, 15 lu | LRA 15.00 | LRA 15.0 |
+| quiet intro, then loud | LRA 4.36 (-13.35 to -8.99) | LRA 4.8 (-13.8, -9.0) |
+| clipped sine | TP +0.11 | TP +0.2 |
+| fs/4 tone at 48 khz | TP -5.91 | TP -5.4 |
+| 0.2 s tone | I and LRA no reading, verdict none | I -70.0 |
+| 10 s silence | I, TP, LRA no reading | I -70.0 |
+| 96 khz tone | I -12.05, TP -12.00 | I -12.1, TP -12.0 |
+
+10 minutes of stereo audio:
+
+| | 44.1 khz | 48 khz |
+| --- | --- | --- |
+| decode | 0.18 s | 0.20 s |
+| first number on screen | 0.70 s | 0.71 s |
+| whole track | 5.74 s | 5.54 s |
+| window while it runs | answers, draggable | answers, draggable |
+
+### What is still open in 1.0.0
+
+1. **macOS has never been opened on a Mac.** the app, the zip and the dmg are
+   built by the mac runners, the dmg is mounted there, the app inside it and the
+   link to /Applications are checked, and the ad hoc signature verifies. no one
+   has run the app on a real Mac: not the window, not the file dialog, not the
+   numbers, not the update. and the build is not notarized, so a downloaded copy
+   needs a right click and *open* the first time, and a notarized build would
+   need a paid developer account.
+2. **The LRA still differs from ffmpeg by up to 0.4 LU** on a sparse step
+   (4.36 against 4.8, explained in P1). the percentile is exact here and a
+   histogram in ffmpeg, so one window decides it.
+3. **The true peak is not the ITU filter** (P2). it is 0.01 dB on clean tones
+   and within 0.1 dB on the intersample cases, but a file that starts or ends on
+   a loud sample reads up to 0.35 dB above its steady level, because the cut
+   itself is a step.
+4. **The channel order comes from the channel count** (P5). a file whose
+   channels are laid out differently is measured in the stored order.
+5. **The streaming table** mixes documented and reported figures and lists
+   deezer as turning quiet tracks up (P10, P11).
+6. **The genre targets are house numbers**, shown next to standards (P12).
+7. **Momentary and short-term loudness live in the saved text only**, not in the
+   basic view (P7).
+
+Everything else in sections 2 and 3 is closed: E1 to E6, and P1, P2, P3, P8 and
+P9 by measurement or by a plain statement of what the number is.
+
 ## 9. What this audit did not check
 
 - macOS at all: no build, no menu, no file dialogs, no numbers.

@@ -1,6 +1,6 @@
 [package]
 name = "saintmeter"
-version = "0.1.13"
+version = "1.0.0"
 edition = "2024"
 description = "loudness meter for lufs, true peak and lra. native, no webview."
 repository = "https://github.com/renderdrx-cmd/saintmeter-native"

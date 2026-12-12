@@ -231,7 +231,9 @@ where
                 cb.pos.store(frames as u64, Ordering::Relaxed);
             }
         },
-        |err| eprintln!("audio output: {err}"),
+        // a device that drops out says nothing on screen: the app keeps the
+        // numbers and the track, and asks for no attention.
+        |_err| {},
         None,
     )?;
     stream.play()?;
