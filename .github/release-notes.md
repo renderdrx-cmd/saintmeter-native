@@ -19,7 +19,7 @@ the way here, in a few lines:
 - a long file is measured without freezing the window, and its numbers come
   while it runs
 
-site: https://saintmeter.freebuff.site/
+site: https://saintmarzi-repos.freebuff.site/saintmeter/
 repo and every file: https://github.com/renderdrx-cmd/saintmeter-native
 
 windows: saintmeter-1.0.0-windows-x64-setup.exe is the normal download. mac:

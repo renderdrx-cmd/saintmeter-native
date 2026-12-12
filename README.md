@@ -4,7 +4,7 @@ a free loudness meter for windows and mac: one file in, integrated lufs, true
 peak and loudness range out, against a genre target. native, no webview, no
 account, and the audio never leaves your computer.
 
-site: https://saintmeter.freebuff.site/ · repo:
+site: https://saintmarzi-repos.freebuff.site/saintmeter/ · repo:
 https://github.com/renderdrx-cmd/saintmeter-native
 
 ## download
