@@ -33,10 +33,9 @@ the mac build is signed ad hoc, so macOS does not call it damaged. it is not
 notarized: if macOS says it cannot check the developer, right click the app and
 choose *open* the first time. after that a double click is enough.
 
-the mac dmg is built and checked on the mac runner of the project: it mounts,
-it holds the app and the link to applications, and the signature verifies.
-nobody has opened this build on a real mac yet, so that is the honest state of
-it.
+the mac dmg is tested on a real Mac and works there: it opens, the app goes
+into applications, and it runs. it is not notarized, so a downloaded copy still
+needs the right click and *open* the first time.
 
 ## load a file
 

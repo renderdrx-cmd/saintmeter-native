@@ -563,13 +563,12 @@ a 12 core windows machine, on 2026-12-12.
 
 ### What is still open in 1.0.0
 
-1. **macOS has never been opened on a Mac.** the app, the zip and the dmg are
-   built by the mac runners, the dmg is mounted there, the app inside it and the
-   link to /Applications are checked, and the ad hoc signature verifies. no one
-   has run the app on a real Mac: not the window, not the file dialog, not the
-   numbers, not the update. and the build is not notarized, so a downloaded copy
-   needs a right click and *open* the first time, and a notarized build would
-   need a paid developer account.
+1. **The macOS build is not notarized.** the app, the zip and the dmg are built
+   by the mac runners, the dmg is mounted there, the app inside it and the link
+   to /Applications are checked, and the ad hoc signature verifies. the build was
+   also opened on a real Mac and it works there. what stays open is the warning:
+   a downloaded copy needs a right click and *open* the first time, and a
+   notarized build would need a paid developer account.
 2. **The LRA still differs from ffmpeg by up to 0.4 LU** on a sparse step
    (4.36 against 4.8, explained in P1). the percentile is exact here and a
    histogram in ffmpeg, so one window decides it.
