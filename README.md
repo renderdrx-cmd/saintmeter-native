@@ -2,21 +2,25 @@
 
 ## download
 
-version 0.1.11, windows and mac.
+version 0.1.12, windows and mac.
 
 on windows, take the setup:
 
-- [saintmeter-0.1.11-windows-x64-setup.exe](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.11/saintmeter-0.1.11-windows-x64-setup.exe) - the normal download. it installs for your user only, without an admin prompt, at `%LOCALAPPDATA%\Programs\saintmeter`, and puts one saintMeter entry in the start menu and one line in the installed apps list.
-- [saintmeter-0.1.11-windows-x64.exe](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.11/saintmeter-0.1.11-windows-x64.exe) - the portable app, one file, nothing to install. keep it in a folder of its own: it updates itself in place.
-- [saintmeter-0.1.11-windows-x64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.11/saintmeter-0.1.11-windows-x64.zip) - the same exe in a zip.
-- [saintmeter-0.1.11-macos-arm64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.11/saintmeter-0.1.11-macos-arm64.zip) - holds `saintmeter.app` for apple silicon, drag it to applications.
-- [saintmeter-0.1.11-macos-x64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.11/saintmeter-0.1.11-macos-x64.zip) - the same app for intel macs.
+- [saintmeter-0.1.12-windows-x64-setup.exe](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.12/saintmeter-0.1.12-windows-x64-setup.exe) - the normal download. it installs for your user only, without an admin prompt, at `%LOCALAPPDATA%\Programs\saintmeter`, and puts one saintMeter entry in the start menu and one line in the installed apps list.
+- [saintmeter-0.1.12-windows-x64.exe](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.12/saintmeter-0.1.12-windows-x64.exe) - the portable app, one file, nothing to install. keep it in a folder of its own: it updates itself in place.
+- [saintmeter-0.1.12-windows-x64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.12/saintmeter-0.1.12-windows-x64.zip) - the same exe in a zip.
+- [saintmeter-0.1.12-macos-arm64.dmg](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.12/saintmeter-0.1.12-macos-arm64.dmg) - the normal mac download: open it, drag `saintmeter` to `Applications`.
+- [saintmeter-0.1.12-macos-arm64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.12/saintmeter-0.1.12-macos-arm64.zip) - the fallback on apple silicon: holds `saintmeter.app`, drag it to applications.
+- [saintmeter-0.1.12-macos-x64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.12/saintmeter-0.1.12-macos-x64.zip) - the same app for intel macs, as a zip.
+- [saintmeter-0.1.12-macos-x64.dmg](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.12/saintmeter-0.1.12-macos-x64.dmg) - the same dmg for intel macs.
 
 the setup leaves your settings alone. the uninstall in the settings panel, or
 the line in windows settings under apps, removes the program and the start menu
 entry and asks whether the settings file should go too.
 
-the build is not notarized: on mac, right click the app and choose open the first time.
+the mac build is signed ad hoc, so macOS does not call it damaged. it is not
+notarized: if macOS says it cannot check the developer, right click the app and
+choose open the first time.
 
 ## what it is
 
@@ -74,7 +78,8 @@ and mac intel.
 - 0.1.9: a real windows setup, per user and without admin, and the icon inside the exe.
 - 0.1.10: the app icon of the webview build, and a clean temp folder after an update.
 - 0.1.11: exact numbers, 7.1 counted, an honest empty state, and more in the saved text.
-- next: a dmg for mac.
+- 0.1.12: a click on the drop area opens the file picker, and a dmg for mac.
+- next: the reading on long files stops blocking the window.
 
 ## measure
 

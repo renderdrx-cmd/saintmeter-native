@@ -937,6 +937,16 @@ impl App {
                 9.0,
                 c.text_ghost,
             );
+            // the empty area is the drop area, so a left click on it opens the
+            // same picker as the link in the header. it looks the same either
+            // way: only the cursor tells you it can be clicked.
+            let resp = ui.interact(content, ui.scope_id().with("drop area"), Sense::click());
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if resp.clicked() {
+                self.pick(Slot::Main);
+            }
             return;
         };
 

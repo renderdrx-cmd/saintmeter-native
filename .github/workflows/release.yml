@@ -91,10 +91,37 @@ jobs:
           codesign --verify --deep --strict "$app"
           ditto -c -k --keepParent "$app" "saintmeter-$version-macos-arm64.zip"
           ls -la "saintmeter-$version-macos-arm64.zip"
+      - name: build the dmg
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1 | tr -d '\r')
+          dmg="saintmeter-$version-macos-arm64.dmg"
+          rm -rf dmg-root "$dmg"
+          mkdir dmg-root
+          # ditto keeps the signature, cp does not always.
+          ditto saintmeter.app dmg-root/saintmeter.app
+          ln -s /Applications dmg-root/Applications
+          hdiutil create -volname saintmeter -srcfolder dmg-root -ov -format UDZO "$dmg"
+          hdiutil verify "$dmg"
+          # mount it again and check what the user would see: the app, the link
+          # to applications, and a signature that still verifies.
+          mount=$(mktemp -d)
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dmg"
+          ls -la "$mount"
+          test -d "$mount/saintmeter.app/Contents/MacOS"
+          test -L "$mount/Applications"
+          test "$(readlink "$mount/Applications")" = "/Applications"
+          codesign --verify --deep --strict "$mount/saintmeter.app"
+          codesign -dv "$mount/saintmeter.app" 2>&1 | grep -E "Signature|Identifier"
+          hdiutil detach "$mount"
+          rm -rf dmg-root "$mount"
+          ls -la "$dmg"
       - uses: actions/upload-artifact@v4
         with:
           name: macos-arm64
-          path: saintmeter-*-macos-arm64.zip
+          path: |
+            saintmeter-*-macos-arm64.zip
+            saintmeter-*-macos-arm64.dmg
           if-no-files-found: error
 
   mac-x64:
@@ -132,10 +159,37 @@ jobs:
           codesign --force --deep -s - "$app"
           ditto -c -k --keepParent "$app" "saintmeter-$version-macos-x64.zip"
           ls -la "saintmeter-$version-macos-x64.zip"
+      - name: build the dmg
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1 | tr -d '\r')
+          dmg="saintmeter-$version-macos-x64.dmg"
+          rm -rf dmg-root "$dmg"
+          mkdir dmg-root
+          # ditto keeps the signature, cp does not always.
+          ditto saintmeter.app dmg-root/saintmeter.app
+          ln -s /Applications dmg-root/Applications
+          hdiutil create -volname saintmeter -srcfolder dmg-root -ov -format UDZO "$dmg"
+          hdiutil verify "$dmg"
+          # mount it again and check what the user would see: the app, the link
+          # to applications, and a signature that still verifies.
+          mount=$(mktemp -d)
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dmg"
+          ls -la "$mount"
+          test -d "$mount/saintmeter.app/Contents/MacOS"
+          test -L "$mount/Applications"
+          test "$(readlink "$mount/Applications")" = "/Applications"
+          codesign --verify --deep --strict "$mount/saintmeter.app"
+          codesign -dv "$mount/saintmeter.app" 2>&1 | grep -E "Signature|Identifier"
+          hdiutil detach "$mount"
+          rm -rf dmg-root "$mount"
+          ls -la "$dmg"
       - uses: actions/upload-artifact@v4
         with:
           name: macos-x64
-          path: saintmeter-*-macos-x64.zip
+          path: |
+            saintmeter-*-macos-x64.zip
+            saintmeter-*-macos-x64.dmg
           if-no-files-found: error
 
   publish:
@@ -165,6 +219,8 @@ jobs:
             dist/*-windows-x64-setup.exe
             dist/*-windows-x64.exe
             dist/*-windows-x64.zip
+            dist/*-macos-arm64.dmg
+            dist/*-macos-x64.dmg
             dist/*-macos-arm64.zip
             dist/*-macos-x64.zip
           )

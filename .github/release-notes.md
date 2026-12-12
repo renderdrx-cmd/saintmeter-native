@@ -1,23 +1,21 @@
 saintmeter measures a track: lufs, true peak and lra, against a genre target.
 one file, native, no webview. your audio never leaves the device.
 
-the numbers are exact now. integrated loudness was rounded to a 0.1 lu grid, so
-the -23.0 lufs reference tone read -22.9; it reads -23.0. the lra uses the
-exact window energies as well.
-a 7.1 file counts its back and side channels: it reads -18.5 lufs where it used
-to read nothing. the lfe stays out of the count, as the standard says.
-a file that is too short or silent says "no reading" in quiet grey instead of
-"too quiet", and the saved text says why there is no verdict or lra.
-the saved text also holds the momentary max, the short-term max, the sample
-peak, the peak to loudness ratio, the lra low and high, and a line that names
-the standard. its curve is called "integrated so far", because that is what it
-is.
-the true peak now covers the first and the last samples of a file, and it no
-longer carries a lift that only matched another meter: a clean tone reads its
-own level to 0.01 db.
+a click on the empty area opens the file picker now, the same one the "open file"
+link in the corner opens. the look of the area does not change: the cursor turns
+into a hand over it. dragging a file onto it works as before.
 
-windows: saintmeter-0.1.11-windows-x64-setup.exe is the normal download. it
-installs for this user only, without an admin prompt, at
+on mac there is a dmg: open it, drag saintmeter into the applications folder, and
+that is the install. it holds the app and a link to /Applications, it is signed
+ad hoc so macOS does not call it damaged, and it opens with a double click. the
+zip stays as the fallback.
+
+windows: saintmeter-0.1.12-windows-x64-setup.exe is the normal download. mac:
+the dmg for your chip: saintmeter-0.1.12-macos-arm64.dmg or
+saintmeter-0.1.12-macos-x64.dmg.
+
+the setup installs for this user only, without an admin prompt, at
 %LOCALAPPDATA%\Programs\saintmeter, and updates replace that installed exe.
 
-not notarized: on mac, right click the app and choose open the first time.
+not notarized: if macOS says it cannot check the developer, right click the app
+and choose open the first time.
