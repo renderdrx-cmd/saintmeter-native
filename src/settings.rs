@@ -10,9 +10,11 @@ use crate::ui::theme::Theme;
 /// the file name, inside the app data folder.
 const FILE: &str = "settings";
 
-/// one thing a key can do. play is not here: space stays fixed.
+/// one thing a key can do. play is first: it is the only action that starts
+/// with a key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
+    PlayStop,
     OpenFile,
     Swap,
     Basic,
@@ -27,7 +29,8 @@ pub enum Action {
 impl Action {
     /// every action the user can give a key to, in the order the list shows
     /// them.
-    pub const ALL: [Action; 9] = [
+    pub const ALL: [Action; 10] = [
+        Action::PlayStop,
         Action::OpenFile,
         Action::Swap,
         Action::Basic,
@@ -42,6 +45,7 @@ impl Action {
     /// the name in the shortcuts list.
     pub fn label(self) -> &'static str {
         match self {
+            Action::PlayStop => "play / pause",
             Action::OpenFile => "open file",
             Action::Swap => "swap track and reference",
             Action::Basic => "basic view",
@@ -57,6 +61,7 @@ impl Action {
     /// the name in the settings file. one word, so a line stays short.
     fn id(self) -> &'static str {
         match self {
+            Action::PlayStop => "play",
             Action::OpenFile => "open",
             Action::Swap => "swap",
             Action::Basic => "basic",
@@ -73,18 +78,13 @@ impl Action {
         Action::ALL.into_iter().find(|a| a.id() == id)
     }
 
-    /// the key an action starts with. the three at the end of the list start
-    /// without one, and the user can give them one.
+    /// the key an action starts with. play is the only one that has a key;
+    /// every other action starts without one, and the user can give it one.
     fn default_binding(self) -> Option<Binding> {
-        Some(match self {
-            Action::OpenFile => Binding::with_command(Key::O),
-            Action::Swap => Binding::new(Key::S),
-            Action::Basic => Binding::new(Key::Num1),
-            Action::Advanced => Binding::new(Key::Num2),
-            Action::Settings => Binding::with_command(Key::Comma),
-            Action::Theme => Binding::new(Key::T),
-            Action::Save | Action::Clear | Action::Quit => return None,
-        })
+        match self {
+            Action::PlayStop => Some(Binding::new(Key::Space)),
+            _ => None,
+        }
     }
 
     fn index(self) -> usize {
@@ -92,9 +92,10 @@ impl Action {
     }
 }
 
-/// the keys that keep their job: space plays, escape cancels.
+/// the one key that keeps its job: escape closes and cancels. every other key,
+/// space too, can be given to any action.
 pub fn reserved(key: Key) -> bool {
-    matches!(key, Key::Space | Key::Escape)
+    matches!(key, Key::Escape)
 }
 
 /// one key, and whether it needs the command key: ctrl on windows, cmd on mac.
@@ -112,6 +113,8 @@ impl Binding {
         }
     }
 
+    /// only the tests need one now: no default asks for the command key.
+    #[cfg(test)]
     const fn with_command(key: Key) -> Self {
         Self { key, command: true }
     }
@@ -140,7 +143,7 @@ impl Binding {
 /// one key per action, or none for the ones the user has not given one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Shortcuts {
-    bindings: [Option<Binding>; 9],
+    bindings: [Option<Binding>; 10],
 }
 
 impl Default for Shortcuts {
@@ -161,8 +164,8 @@ impl Shortcuts {
     }
 
     /// give one action a key. a key that another action holds changes places
-    /// with the old key, so no key ever sits on two rows. space and escape
-    /// stay where they are.
+    /// with the old key, so no key ever sits on two rows. escape stays where
+    /// it is.
     pub fn assign(&mut self, action: Action, binding: Binding) -> bool {
         if reserved(binding.key) {
             return false;
@@ -364,17 +367,48 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
             "genre = 13\ntheme = light\ntooltips = on\nauto update = on\n\
-             shortcut.open = command+O\n\
-             shortcut.swap = S\n\
-             shortcut.basic = 1\n\
-             shortcut.advanced = 2\n\
-             shortcut.settings = command+Comma\n\
-             shortcut.theme = T\n\
+             shortcut.play = Space\n\
+             shortcut.open =\n\
+             shortcut.swap =\n\
+             shortcut.basic =\n\
+             shortcut.advanced =\n\
+             shortcut.settings =\n\
+             shortcut.theme =\n\
              shortcut.save =\n\
              shortcut.clear =\n\
              shortcut.quit =\n"
         );
         std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    /// only play has a key when nothing is set.
+    #[test]
+    fn only_play_starts_with_a_key() {
+        let shortcuts = Shortcuts::default();
+        assert_eq!(
+            shortcuts.get(Action::PlayStop),
+            Some(Binding::new(Key::Space))
+        );
+        for action in Action::ALL.into_iter().filter(|a| *a != Action::PlayStop) {
+            assert_eq!(shortcuts.get(action), None, "{}", action.label());
+        }
+    }
+
+    /// a key for play, and space can move on to another action.
+    #[test]
+    fn space_can_move_to_another_action() {
+        let mut shortcuts = Shortcuts::default();
+        assert!(shortcuts.assign(Action::Save, Binding::new(Key::Space)));
+        assert_eq!(shortcuts.get(Action::Save), Some(Binding::new(Key::Space)));
+        // play had the key, so it takes save's old one, which was none.
+        assert_eq!(shortcuts.get(Action::PlayStop), None);
+        // and back: play takes space again, save is left without a key.
+        assert!(shortcuts.assign(Action::PlayStop, Binding::new(Key::Space)));
+        assert_eq!(
+            shortcuts.get(Action::PlayStop),
+            Some(Binding::new(Key::Space))
+        );
+        assert_eq!(shortcuts.get(Action::Save), None);
     }
 
     #[test]
@@ -396,19 +430,21 @@ mod tests {
     #[test]
     fn a_key_in_use_changes_places() {
         let mut shortcuts = Shortcuts::default();
-        let theme = shortcuts.get(Action::Theme);
-        // open file takes t, and theme takes open file's old key.
-        assert!(shortcuts.assign(Action::OpenFile, Binding::new(Key::T)));
-        assert_eq!(shortcuts.get(Action::OpenFile), Some(Binding::new(Key::T)));
-        assert_eq!(
-            shortcuts.get(Action::Theme),
-            Some(Binding::with_command(Key::O))
-        );
-        assert_ne!(shortcuts.get(Action::Theme), theme);
-        // no other action holds t.
+        let old = shortcuts.get(Action::PlayStop);
+        // save takes space, and play takes save's old key, which was none.
+        assert!(shortcuts.assign(Action::Save, old.unwrap()));
+        assert_eq!(shortcuts.get(Action::Save), old);
+        assert_eq!(shortcuts.get(Action::PlayStop), None);
+        // f9 on theme, then f9 on quit: theme gets quit's old key, which was
+        // none.
+        assert!(shortcuts.assign(Action::Theme, Binding::new(Key::F9)));
+        assert!(shortcuts.assign(Action::Quit, Binding::new(Key::F9)));
+        assert_eq!(shortcuts.get(Action::Quit), Some(Binding::new(Key::F9)));
+        assert_eq!(shortcuts.get(Action::Theme), None);
+        // no other action holds f9.
         let holders = Action::ALL
             .into_iter()
-            .filter(|a| shortcuts.get(*a) == Some(Binding::new(Key::T)))
+            .filter(|a| shortcuts.get(*a) == Some(Binding::new(Key::F9)))
             .count();
         assert_eq!(holders, 1);
     }
@@ -421,24 +457,66 @@ mod tests {
         // f9 is free: save takes it and the others stay as they were.
         assert!(shortcuts.assign(Action::Save, Binding::new(Key::F9)));
         assert_eq!(shortcuts.get(Action::Save), Some(Binding::new(Key::F9)));
-        assert_eq!(shortcuts.get(Action::Theme), Some(Binding::new(Key::T)));
-        // and one of the old keys can move to an unbound action.
-        assert!(shortcuts.assign(Action::Quit, Binding::with_command(Key::O)));
-        assert_eq!(shortcuts.get(Action::OpenFile), None);
         assert_eq!(
-            shortcuts.get(Action::Quit),
-            Some(Binding::with_command(Key::O))
+            shortcuts.get(Action::PlayStop),
+            Some(Binding::new(Key::Space))
         );
     }
 
     #[test]
-    fn space_and_escape_are_never_given_out() {
+    fn escape_is_never_given_out() {
         let mut shortcuts = Shortcuts::default();
         let before = shortcuts;
-        assert!(!shortcuts.assign(Action::Swap, Binding::new(Key::Space)));
         assert!(!shortcuts.assign(Action::Swap, Binding::new(Key::Escape)));
-        assert!(!shortcuts.assign(Action::Swap, Binding::with_command(Key::Space)));
+        assert!(!shortcuts.assign(Action::Swap, Binding::with_command(Key::Escape)));
         assert_eq!(shortcuts, before);
+        // space is free to move now.
+        assert!(shortcuts.assign(Action::Swap, Binding::new(Key::Space)));
+        assert_eq!(shortcuts.get(Action::Swap), Some(Binding::new(Key::Space)));
+        assert_eq!(shortcuts.get(Action::PlayStop), None);
+    }
+
+    /// a file from 0.1.7 and earlier has keys for the old defaults. those keys
+    /// stay, and play gets its own.
+    #[test]
+    fn the_keys_of_an_older_file_are_kept() {
+        let path = temp("older");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            "genre = 1\ntheme = system\ntooltips = off\nauto update = on\n\
+             shortcut.open = command+O\nshortcut.swap = S\nshortcut.basic = 1\n\
+             shortcut.advanced = 2\nshortcut.settings = command+Comma\n\
+             shortcut.theme = T\nshortcut.save =\nshortcut.clear =\nshortcut.quit =\n",
+        )
+        .unwrap();
+        let settings = read(&path);
+        assert_eq!(
+            settings.shortcuts.get(Action::OpenFile),
+            Some(Binding::with_command(Key::O))
+        );
+        assert_eq!(
+            settings.shortcuts.get(Action::Theme),
+            Some(Binding::new(Key::T))
+        );
+        assert_eq!(settings.shortcuts.get(Action::Save), None);
+        // the file has no line for play, so it keeps its own key.
+        assert_eq!(
+            settings.shortcuts.get(Action::PlayStop),
+            Some(Binding::new(Key::Space))
+        );
+        // and space on another action reads as that action's key.
+        std::fs::write(&path, "shortcut.save = Space\n").unwrap();
+        let settings = read(&path);
+        assert_eq!(
+            settings.shortcuts.get(Action::Save),
+            Some(Binding::new(Key::Space))
+        );
+        assert_eq!(
+            settings.shortcuts.get(Action::PlayStop),
+            Some(Binding::new(Key::Space))
+        );
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
     }
 
     #[test]

@@ -2,12 +2,12 @@
 
 ## download
 
-version 0.1.7, windows and mac.
+version 0.1.8, windows and mac.
 
-- [saintmeter-0.1.7-windows-x64.exe](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.7/saintmeter-0.1.7-windows-x64.exe) - the app itself, one file, nothing to install.
-- [saintmeter-0.1.7-windows-x64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.7/saintmeter-0.1.7-windows-x64.zip) - the same exe in a zip.
-- [saintmeter-0.1.7-macos-arm64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.7/saintmeter-0.1.7-macos-arm64.zip) - holds `saintmeter.app` for apple silicon, drag it to applications.
-- [saintmeter-0.1.7-macos-x64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.7/saintmeter-0.1.7-macos-x64.zip) - the same app for intel macs.
+- [saintmeter-0.1.8-windows-x64.exe](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.8/saintmeter-0.1.8-windows-x64.exe) - the app itself, one file, nothing to install.
+- [saintmeter-0.1.8-windows-x64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.8/saintmeter-0.1.8-windows-x64.zip) - the same exe in a zip.
+- [saintmeter-0.1.8-macos-arm64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.8/saintmeter-0.1.8-macos-arm64.zip) - holds `saintmeter.app` for apple silicon, drag it to applications.
+- [saintmeter-0.1.8-macos-x64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.8/saintmeter-0.1.8-macos-x64.zip) - the same app for intel macs.
 
 the build is not notarized: on mac, right click the app and choose open the first time.
 
@@ -48,7 +48,7 @@ and mac intel.
 - streaming changes per service
 - playback with the space bar
 - seek: a click or a drag on the curve, and the arrow keys for 5 seconds
-- shortcuts: every key but space can be changed in the settings
+- shortcuts: play / pause starts on space, and every action can take a key in the shortcuts window
 - auto update: a newer build is downloaded, checked and put in place
 - a menu under the name: open, save every number as text, clear, quit
 - settings: theme, tooltips, updates, report, uninstall
@@ -61,6 +61,7 @@ and mac intel.
 - 0.1.5: the saved text holds every value of both tabs, and the history is gone.
 - 0.1.6: the saved text is laid out for a person to read.
 - 0.1.7: seek on the curve and with the arrow keys, and a switch to the reference starts it.
+- 0.1.8: only space is bound at the start, and the keys live in their own window.
 - next: uninstall.
 
 ## measure
