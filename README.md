@@ -2,12 +2,12 @@
 
 ## download
 
-version 0.1.4, windows and mac.
+version 0.1.5, windows and mac.
 
-- [saintmeter-0.1.1-windows-x64.exe](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.4/saintmeter-0.1.4-windows-x64.exe) - the app itself, one file, nothing to install.
-- [saintmeter-0.1.1-windows-x64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.4/saintmeter-0.1.4-windows-x64.zip) - the same exe in a zip.
-- [saintmeter-0.1.1-macos-arm64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.4/saintmeter-0.1.4-macos-arm64.zip) - holds `saintmeter.app` for apple silicon, drag it to applications.
-- [saintmeter-0.1.1-macos-x64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.4/saintmeter-0.1.4-macos-x64.zip) - the same app for intel macs.
+- [saintmeter-0.1.5-windows-x64.exe](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.5/saintmeter-0.1.5-windows-x64.exe) - the app itself, one file, nothing to install.
+- [saintmeter-0.1.5-windows-x64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.5/saintmeter-0.1.5-windows-x64.zip) - the same exe in a zip.
+- [saintmeter-0.1.5-macos-arm64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.5/saintmeter-0.1.5-macos-arm64.zip) - holds `saintmeter.app` for apple silicon, drag it to applications.
+- [saintmeter-0.1.5-macos-x64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.5/saintmeter-0.1.5-macos-x64.zip) - the same app for intel macs.
 
 the build is not notarized: on mac, right click the app and choose open the first time.
 
@@ -49,16 +49,16 @@ and mac intel.
 - playback with the space bar
 - shortcuts: every key but space can be changed in the settings
 - auto update: a newer build is downloaded, checked and put in place
-- a menu under the name: open, save the numbers as text, clear, quit
+- a menu under the name: open, save every number as text, clear, quit
 - settings: theme, tooltips, updates, report, uninstall
-- history of the last measurements, kept between starts
 
 ## roadmap
 
 - 0.1.2: shortcuts. play stays on space, every other key is yours to set.
 - 0.1.3: auto update. no console window on windows any more.
 - 0.1.4: a menu under the name, and save of the numbers as a text file.
-- next two: history, then uninstall.
+- 0.1.5: the saved text holds every value of both tabs, and the history is gone.
+- next: uninstall.
 
 ## measure
 
@@ -76,7 +76,6 @@ src/ui/              theme
 src/audio/           decode and playback
 src/loudness/        k-weighting, gating, true peak
 src/settings.rs      settings file
-src/history.rs       the last readings
 src/update.rs        the update check
 src/report.rs        report mail and links
 assets/              the gear and the app icon

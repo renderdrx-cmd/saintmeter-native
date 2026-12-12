@@ -6,7 +6,6 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 use crate::audio::{self, Player, Track};
-use crate::history;
 use crate::loudness::{Analysis, Meter};
 use crate::model::{GENRES, SERVICES, Verdict, service_text};
 use crate::report;
@@ -52,11 +51,9 @@ const MENU_H: f32 = 106.0;
 const LEAVE_AFTER: Duration = Duration::from_secs(3);
 const NOTICE_AFTER: Duration = Duration::from_secs(4);
 
-/// the history list: one thin row per reading, and the room the fixed part
-/// under the loudness line takes.
-const HIST_ROW: f32 = 17.0;
-const HIST_FIXED: f32 = 238.0;
-const CHART_MIN_H: f32 = 150.0;
+/// the room the advanced tab keeps free at the bottom. the list that stood
+/// there is gone, and the rows above it stay where they were.
+const BOTTOM_ROOM: f32 = 61.0;
 
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum Tab {
@@ -126,8 +123,6 @@ pub struct App {
     menu_open: bool,
     /// the action whose row waits for a key press.
     capturing: Option<Action>,
-    /// the last readings, newest first.
-    history: Vec<history::Entry>,
     /// the palette in use, so a change of the os theme is noticed.
     dark: bool,
     /// the last answer of the update check, and its thread while it runs.
@@ -175,7 +170,6 @@ impl App {
             settings_open: false,
             menu_open: false,
             capturing: None,
-            history: history::load(),
             dark,
             update: Update::Checking,
             update_rx: None,
@@ -190,6 +184,8 @@ impl App {
         };
         // a file of an earlier update, left next to this build.
         update::clean_up();
+        // the readings of an install from before 0.1.5 are not used any more.
+        settings::drop_old_history();
         // the meter never waits for this: it asks on its own thread, a moment
         // after the window is up.
         app.start_update(true);
@@ -268,25 +264,6 @@ impl App {
         if self.gone.is_none() {
             settings::save(&self.settings);
         }
-    }
-
-    /// keep one reading, newest first, in the app data folder.
-    fn remember(&mut self, name: &str, analysis: Analysis) {
-        if self.gone.is_some() {
-            return;
-        }
-        history::push(history::Entry {
-            name: name.to_string(),
-            genre: GENRES
-                .get(self.genre)
-                .map(|g| g.name.to_string())
-                .unwrap_or_default(),
-            date: history::today(),
-            lufs: analysis.integrated,
-            true_peak: analysis.true_peak,
-            lra: analysis.lra,
-        });
-        self.history = history::load();
     }
 
     /// switch the palette and remember the choice.
@@ -388,6 +365,11 @@ impl App {
             integrated: analysis.integrated,
             true_peak: analysis.true_peak,
             lra: analysis.lra,
+            duration: analysis.duration,
+            sample_rate: track.sample_rate,
+            channels: track.channels,
+            // the line the chart draws: integrated lufs every second.
+            curve: &measure.line,
             reference,
         });
         let suggested = format!("{}.txt", stem(&track.name));
@@ -433,7 +415,6 @@ impl App {
         }
         let waiting = std::mem::take(&mut self.pending);
         let mut still = Vec::with_capacity(waiting.len());
-        let mut measured = None;
         let mut busy = false;
         for pending in waiting {
             let slot = pending.slot;
@@ -450,7 +431,6 @@ impl App {
                                 self.player.load(&track);
                                 self.live = Some(measure.full);
                                 self.live_at = 0.0;
-                                measured = Some((track.name.clone(), measure.full));
                             }
                             loaded.track = Some(track);
                             loaded.measure = Some(measure);
@@ -476,9 +456,6 @@ impl App {
             }
         }
         self.pending = still;
-        if let Some((name, analysis)) = measured {
-            self.remember(&name, analysis);
-        }
         if busy {
             ctx.request_repaint_after(Duration::from_millis(50));
         }
@@ -1339,7 +1316,7 @@ impl App {
                     let yes_x = right - yes_w;
                     let cancel_x = yes_x - 16.0 - cancel_w;
                     let room = cancel_x - left - 14.0;
-                    let question = theme::fit(&p, "remove settings and history?", 10.0, room);
+                    let question = theme::fit(&p, "remove settings?", 10.0, room);
                     theme::text(&p, Pos2::new(left, y(419.0)), &question, 10.0, c.text_faint);
                     if row(ui, &p, area, cancel_x, 418.0, "cancel", c.text) {
                         click = PanelClick::Cancel;
@@ -1422,18 +1399,9 @@ impl App {
 
     fn advanced(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, content: Rect) {
         let c = theme::c();
-        // from the bottom up: the history, the reference row, the note and the
-        // streaming rows, then the loudness line on top.
-        let room = ((content.height() - HIST_FIXED - CHART_MIN_H) / HIST_ROW) as usize;
-        let rows = if self.history.is_empty() {
-            1
-        } else {
-            room.clamp(1, history::MAX).min(self.history.len())
-        };
-        let hist_top = content.bottom() - rows as f32 * HIST_ROW;
-        let hist_tags_y = hist_top - 14.0;
-        let hist_line = hist_tags_y - 8.0;
-        let row_y = hist_line - 22.0;
+        // from the bottom up: the room the list took, the reference row, the
+        // note and the streaming rows, then the loudness line on top.
+        let row_y = content.bottom() - BOTTOM_ROOM;
         let ref_line = row_y - 10.0;
         let note_y = ref_line - 20.0;
         let rows_bottom = note_y - 10.0;
@@ -1627,75 +1595,6 @@ impl App {
                 );
                 right -= vw + 28.0;
             }
-        }
-
-        // history: the last readings, newest first, one thin row each.
-        painter.line_segment(
-            [
-                Pos2::new(content.left(), hist_line),
-                Pos2::new(content.right(), hist_line),
-            ],
-            Stroke::new(1.0, c.line_soft),
-        );
-        theme::tracked(
-            painter,
-            Pos2::new(content.left(), hist_tags_y),
-            "history",
-            9.0,
-            c.text_faint,
-            theme::TRACK_LABEL,
-        );
-        let lufs_x = content.right() - 112.0;
-        let dbtp_x = content.right() - 56.0;
-        let lra_x = content.right();
-        for (key, x) in [("lufs", lufs_x), ("dbtp", dbtp_x), ("lra", lra_x)] {
-            let kw = theme::tracked_width(painter, key, 9.0, theme::TRACK_LABEL);
-            theme::tracked(
-                painter,
-                Pos2::new(x - kw, hist_tags_y),
-                key,
-                9.0,
-                c.text_faint,
-                theme::TRACK_LABEL,
-            );
-        }
-        let date_x = lufs_x - 56.0;
-        let genre_x = content.left() + content.width() * 0.40;
-        if self.history.is_empty() {
-            theme::text(
-                painter,
-                Pos2::new(content.left(), hist_top + 3.0),
-                "none",
-                11.0,
-                c.text_ghost_2,
-            );
-        }
-        for (i, entry) in self.history.iter().take(rows).enumerate() {
-            let y = hist_top + i as f32 * HIST_ROW + 3.0;
-            let name_max = genre_x - content.left() - 16.0;
-            let name = theme::fit(painter, &entry.name, 11.0, name_max);
-            theme::text(
-                painter,
-                Pos2::new(content.left(), y),
-                &name,
-                11.0,
-                c.text_soft,
-            );
-            let date_w = theme::text_width(painter, &entry.date, 11.0);
-            theme::right(painter, date_x, y, &entry.date, 11.0, c.text_faint);
-            let genre_max = (date_x - date_w - 14.0 - genre_x).max(20.0);
-            let genre = theme::fit(painter, &entry.genre, 11.0, genre_max);
-            theme::text(painter, Pos2::new(genre_x, y), &genre, 11.0, c.text_faint);
-            theme::right(painter, lufs_x, y, &fmt_db(entry.lufs), 11.0, c.text_muted);
-            theme::right(
-                painter,
-                dbtp_x,
-                y,
-                &fmt_db(entry.true_peak),
-                11.0,
-                c.text_muted,
-            );
-            theme::right(painter, lra_x, y, &fmt_db(entry.lra), 11.0, c.text_muted);
         }
     }
 

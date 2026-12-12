@@ -279,7 +279,7 @@ pub fn read(path: &Path) -> Settings {
     settings
 }
 
-/// delete the settings file, the history file and then the folder itself.
+/// delete the settings file and then the folder itself.
 /// nothing outside the app data folder is touched.
 pub fn remove() -> bool {
     match dir() {
@@ -288,15 +288,21 @@ pub fn remove() -> bool {
     }
 }
 
+/// an install from before 0.1.5 kept a history file next to the settings. the
+/// app does not read it any more, so it goes.
+pub fn drop_old_history() {
+    if let Some(dir) = dir() {
+        let _ = std::fs::remove_file(dir.join("history"));
+    }
+}
+
 /// the same, for a given folder. the folder goes only when it is empty, so a
 /// file that is not ours stops it.
 pub fn remove_at(dir: &Path) -> bool {
+    let path = dir.join(FILE);
     let mut ok = true;
-    for name in [FILE, crate::history::FILE] {
-        let path = dir.join(name);
-        if path.exists() && std::fs::remove_file(&path).is_err() {
-            ok = false;
-        }
+    if path.exists() && std::fs::remove_file(&path).is_err() {
+        ok = false;
     }
     let _ = std::fs::remove_dir(dir);
     ok
@@ -450,18 +456,38 @@ mod tests {
         std::fs::remove_dir_all(path.parent().unwrap()).ok();
     }
 
+    /// 0.1.4 and earlier kept a history, and turned it on or off in this file.
     #[test]
-    fn uninstall_takes_our_two_files_and_no_more() {
+    fn the_lines_of_a_removed_setting_are_ignored() {
+        let path = temp("history");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            "genre = 2\ntheme = light\ntooltips = on\nhistory = off\nhistory_rows = 12\nshortcut.history = ctrl+h\nshortcut.clear_history = ctrl+shift+h\n",
+        )
+        .unwrap();
+        let settings = read(&path);
+        assert_eq!(settings.genre, 2);
+        assert_eq!(settings.theme, Theme::Light);
+        assert!(settings.tooltips);
+        assert!(settings.auto_update);
+        assert_eq!(settings.shortcuts, Shortcuts::default());
+        // and the file written back keeps the other choices.
+        write(&path, &settings).unwrap();
+        let again = read(&path);
+        assert_eq!(again, settings);
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn uninstall_takes_the_settings_file_and_no_more() {
         let mut dir = std::env::temp_dir();
         dir.push(format!("saintmeter-uninstall-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let settings = dir.join(FILE);
-        let history = dir.join(crate::history::FILE);
         std::fs::write(&settings, "genre = 3\n").unwrap();
-        std::fs::write(&history, "a\tb\t1\t2\t3\tc.wav\n").unwrap();
         assert!(remove_at(&dir));
         assert!(!settings.exists());
-        assert!(!history.exists());
         // an empty folder goes too.
         assert!(!dir.exists());
 

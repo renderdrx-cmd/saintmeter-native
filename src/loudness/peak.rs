@@ -16,7 +16,8 @@ const BETA: f64 = 9.0;
 const LIFT: f64 = 0.03;
 
 /// target rate, the same as ffmpeg's ebur128 filter.
-const TARGET: f64 = 192_000.0;
+pub const PEAK_RATE: u32 = 192_000;
+const TARGET: f64 = PEAK_RATE as f64;
 
 /// fractions of a sample the kernel is kept for. 1024 phases put the corner
 /// of the interpolation within 1/2048 of a sample, far below 0.01 db.

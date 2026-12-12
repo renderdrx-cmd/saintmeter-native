@@ -2,6 +2,8 @@
 // hands a link to the os. no dependency: the shell knows the browser and the
 // mail app.
 
+use crate::loudness::peak::PEAK_RATE;
+use crate::loudness::{BLOCK_MS, SHORT_TERM_S, STEP_MS};
 use crate::model::{SERVICES, Verdict, service_change};
 
 /// where reports and feedback go.
@@ -66,7 +68,8 @@ pub fn open_url(url: &str) -> bool {
     }
 }
 
-/// what the saved text needs: the numbers on screen, and nothing of the audio.
+/// what the saved text needs: every value the app shows on either tab, and
+/// nothing of the audio.
 pub struct Saved<'a> {
     pub name: &'a str,
     pub genre: &'a str,
@@ -76,6 +79,11 @@ pub struct Saved<'a> {
     pub integrated: f64,
     pub true_peak: f64,
     pub lra: f64,
+    pub duration: f64,
+    pub sample_rate: u32,
+    pub channels: usize,
+    /// integrated lufs every second: the line the chart draws.
+    pub curve: &'a [f32],
     pub reference: Option<Reference<'a>>,
 }
 
@@ -87,22 +95,42 @@ pub struct Reference<'a> {
     pub lra: f64,
 }
 
-/// the saved text: plain lines of a name and a value, the same numbers the app
-/// shows. no audio, no csv, nothing a machine has to read.
+/// the saved text: plain lines of a name and a value, under small headers.
+/// every number the two tabs show, and nothing a machine has to read.
 pub fn document(saved: &Saved) -> String {
     let mut out = format!("saintmeter {}\n\n", env!("CARGO_PKG_VERSION"));
+
+    out.push_str("track\n");
     out.push_str(&format!("file: {}\n", saved.name));
-    out.push_str(&format!("date: {}\n", crate::history::today()));
+    out.push_str(&format!("date: {}\n", today()));
     out.push_str(&format!("genre: {}\n", saved.genre));
     out.push_str(&format!(
         "target: {} lufs, plus or minus {}\n",
         db(saved.target),
         db(saved.tolerance)
     ));
-    out.push_str(&format!("verdict: {}\n\n", saved.verdict));
+
+    out.push_str("\nloudness\n");
     out.push_str(&format!("integrated: {} lufs\n", db(saved.integrated)));
-    out.push_str(&format!("true peak: {} dbtp\n", db(saved.true_peak)));
-    out.push_str(&format!("lra: {} lu\n", db(saved.lra)));
+    if !saved.curve.is_empty() {
+        out.push_str("curve (1 s)\n");
+        for (i, value) in saved.curve.iter().enumerate() {
+            out.push_str(&format!("{}: {} lufs\n", clock(i as f64), curve_db(*value)));
+        }
+    }
+
+    out.push_str("\ntrue peak\n");
+    out.push_str(&format!("value: {} dbtp\n", db(saved.true_peak)));
+
+    out.push_str("\nlra\n");
+    out.push_str(&format!("value: {} lu\n", db(saved.lra)));
+
+    out.push_str("\nverdict\n");
+    out.push_str(&format!("result: {}\n", saved.verdict));
+    out.push_str(&format!(
+        "difference: {} lu\n",
+        signed(saved.integrated - saved.target)
+    ));
 
     if let Some(reference) = &saved.reference {
         out.push_str(&format!("\nreference\nfile: {}\n", reference.name));
@@ -130,12 +158,26 @@ pub fn document(saved: &Saved) -> String {
         let lands = saved.integrated + change;
         let peak = saved.true_peak + change;
         out.push_str(&format!(
-            "{}: {} lufs, clips: {}\n",
+            "{}: {} lufs, change {}, clips: {}\n",
             service.name,
             db(lands),
+            moved(change),
             yes_no(peak > 0.0)
         ));
     }
+
+    out.push_str("\nanalysis\n");
+    out.push_str(&format!("sample rate: {} hz\n", saved.sample_rate));
+    out.push_str(&format!("channels: {}\n", saved.channels.max(1)));
+    out.push_str(&format!("duration: {} s\n", seconds(saved.duration)));
+    out.push_str(&format!("block: {BLOCK_MS} ms\n"));
+    out.push_str(&format!("step: {STEP_MS} ms\n"));
+    out.push_str(&format!("short term window: {SHORT_TERM_S} s\n"));
+    out.push_str(&format!(
+        "true peak oversampling: {:.1}x to {} khz\n",
+        PEAK_RATE as f64 / saved.sample_rate.max(1) as f64,
+        PEAK_RATE / 1000
+    ));
     out
 }
 
@@ -158,6 +200,39 @@ fn signed(value: f64) -> String {
 
 fn yes_no(flag: bool) -> &'static str {
     if flag { "yes" } else { "no" }
+}
+
+/// the change a service makes, as its row of the table shows it.
+fn moved(change: f64) -> String {
+    if change.abs() < 0.05 {
+        "none".to_string()
+    } else {
+        signed(change)
+    }
+}
+
+/// one decimal, or an en dash where the curve has no reading yet.
+fn curve_db(value: f32) -> String {
+    if value.is_finite() && value > f32::MIN {
+        format!("{value:.1}")
+    } else {
+        "\u{2013}".to_string()
+    }
+}
+
+/// seconds as m:ss, for the curve.
+fn clock(seconds: f64) -> String {
+    let total = seconds.max(0.0) as u64;
+    format!("{}:{:02}", total / 60, total % 60)
+}
+
+/// two decimals for a length in seconds.
+fn seconds(value: f64) -> String {
+    if value.is_finite() {
+        format!("{value:.2}")
+    } else {
+        "\u{2013}".to_string()
+    }
 }
 
 /// the report body: room for what happened, then the technical part. no lufs,
@@ -249,10 +324,34 @@ fn now() -> String {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0) as i64;
-    let (year, month, day) = crate::history::civil_from_days(secs.div_euclid(86_400));
+    let (year, month, day) = civil_from_days(secs.div_euclid(86_400));
     let hour = secs.rem_euclid(86_400) / 3600;
     let minute = secs.rem_euclid(3600) / 60;
     format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02} utc")
+}
+
+/// the date of today, in utc, as yyyy-mm-dd.
+pub fn today() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0) as i64;
+    let (y, m, d) = civil_from_days(secs.div_euclid(86_400));
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// days since 1970-01-01 to a gregorian date, howard hinnant's algorithm.
+pub(crate) fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
 /// percent encode, so the shell gets one clean link.
@@ -295,7 +394,7 @@ mod tests {
     }
 
     #[test]
-    fn the_saved_text_has_the_numbers_and_nothing_of_the_audio() {
+    fn the_saved_text_has_every_value_and_nothing_of_the_audio() {
         let saved = Saved {
             name: "mix.wav",
             genre: "techno",
@@ -305,6 +404,10 @@ mod tests {
             integrated: -8.2,
             true_peak: -0.4,
             lra: 5.4,
+            duration: 225.0,
+            sample_rate: 48_000,
+            channels: 2,
+            curve: &[-8.2, -8.4, -8.0],
             reference: Some(Reference {
                 name: "ref.wav",
                 integrated: -14.0,
@@ -315,13 +418,23 @@ mod tests {
         let text = document(&saved);
         assert!(text.starts_with(&format!("saintmeter {}\n\n", env!("CARGO_PKG_VERSION"))));
         for line in [
+            "track",
             "file: mix.wav",
             "genre: techno",
             "target: -8.5 lufs, plus or minus 1.5",
-            "verdict: ok",
+            "loudness",
             "integrated: -8.2 lufs",
-            "true peak: -0.4 dbtp",
-            "lra: 5.4 lu",
+            "curve (1 s)",
+            "0:00: -8.2 lufs",
+            "0:01: -8.4 lufs",
+            "0:02: -8.0 lufs",
+            "true peak",
+            "value: -0.4 dbtp",
+            "lra",
+            "value: 5.4 lu",
+            "verdict",
+            "result: ok",
+            "difference: +0.3 lu",
             "reference",
             "file: ref.wav",
             "integrated: -14.0 lufs (+5.8)",
@@ -329,16 +442,38 @@ mod tests {
             "lra: 6.0 lu (-0.6)",
             "streaming",
             // spotify turns this one down: -8.2 to -14 is -5.8
-            "spotify: -14.0 lufs, clips: no",
-            // apple music: -16, peak -6.2
-            "apple music: -16.0 lufs, clips: no",
-            // youtube only turns down, and this track is already louder
-            "youtube: -14.0 lufs, clips: no",
-            "deezer: -15.0 lufs, clips: no",
+            "spotify: -14.0 lufs, change -5.8, clips: no",
+            "apple music: -16.0 lufs, change -7.8, clips: no",
+            "youtube: -14.0 lufs, change -5.8, clips: no",
+            "deezer: -15.0 lufs, change -6.8, clips: no",
+            "analysis",
+            "sample rate: 48000 hz",
+            "channels: 2",
+            "duration: 225.00 s",
+            "block: 400 ms",
+            "step: 100 ms",
+            "short term window: 3 s",
+            "true peak oversampling: 4.0x to 192 khz",
         ] {
             assert!(
                 text.lines().any(|l| l == line),
                 "missing {line:?} in\n{text}"
+            );
+        }
+        // every group has its small header, in the order the app reads them.
+        for header in [
+            "track",
+            "loudness",
+            "true peak",
+            "lra",
+            "verdict",
+            "reference",
+            "streaming",
+            "analysis",
+        ] {
+            assert!(
+                text.contains(&format!("\n{header}\n")),
+                "no header {header:?} in\n{text}"
             );
         }
         // one line per value, no commas between fields, no csv.
@@ -358,13 +493,21 @@ mod tests {
             integrated: -16.5,
             true_peak: -0.2,
             lra: 9.0,
+            duration: 61.5,
+            sample_rate: 44_100,
+            channels: 1,
+            curve: &[],
             reference: None,
         };
         let text = document(&saved);
         assert!(!text.contains("reference"));
-        assert!(text.contains("verdict: too quiet"));
-        // spotify turns a quiet track up: -15.5 to -14, peak 1.3 above 0
-        assert!(text.contains("spotify: -14.0 lufs, clips: yes"));
+        assert!(text.contains("result: too quiet"));
+        // spotify turns a quiet track up: -16.5 to -14, peak 1.3 above 0
+        assert!(text.contains("spotify: -14.0 lufs, change +2.5, clips: yes"));
+        // a rate that is no exact multiple keeps one decimal.
+        assert!(text.contains("true peak oversampling: 4.4x to 192 khz"));
+        // no curve, no empty group.
+        assert!(!text.contains("curve"));
     }
 
     #[test]
@@ -378,11 +521,27 @@ mod tests {
             integrated: f64::NEG_INFINITY,
             true_peak: f64::NEG_INFINITY,
             lra: f64::NEG_INFINITY,
+            duration: 0.0,
+            sample_rate: 44_100,
+            channels: 2,
+            curve: &[f32::MIN, -3.0],
             reference: None,
         };
         let text = document(&saved);
         assert!(text.contains("integrated: \u{2013} lufs"));
-        assert!(text.contains("spotify: \u{2013} lufs, clips: no"));
+        assert!(text.contains("spotify: \u{2013} lufs, change \u{2013}, clips: no"));
+        // a point of the curve with no reading yet is a dash too.
+        assert!(text.contains("0:00: \u{2013} lufs"));
+        assert!(text.contains("0:01: -3.0 lufs"));
+    }
+
+    #[test]
+    fn dates_from_days() {
+        assert_eq!(civil_from_days(0), (1970, 1, 1));
+        assert_eq!(civil_from_days(1), (1970, 1, 2));
+        assert_eq!(civil_from_days(11_016), (2000, 2, 29));
+        assert_eq!(civil_from_days(20_000), (2024, 10, 4));
+        assert_eq!(today().len(), 10);
     }
 
     #[test]

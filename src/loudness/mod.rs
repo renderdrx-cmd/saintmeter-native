@@ -27,6 +27,12 @@ const RANGE_STEP: usize = 1;
 /// the first short-term window needs a full 3 s.
 const RANGE_FIRST_END: usize = RANGE_CHUNKS;
 
+/// the analyser as the saved text names it: a 400 ms block every 100 ms, and a
+/// 3 s window for the short term reading.
+pub const BLOCK_MS: u32 = 400;
+pub const STEP_MS: u32 = 100;
+pub const SHORT_TERM_S: f64 = 3.0;
+
 #[derive(Clone, Copy, Debug)]
 pub struct Analysis {
     /// integrated loudness, lufs. -inf when the file is silent.
