@@ -328,6 +328,11 @@ fn replace(file: &Path, _asset: &Asset) -> Result<(), ()> {
         let _ = std::fs::rename(&old, &exe);
         return Err(());
     }
+    // the download is in place now, so its folder can go before this process
+    // leaves and nothing removes it any more.
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::remove_dir_all(dir);
+    }
     match Command::new(&exe).spawn() {
         Ok(_) => {
             let _ = std::fs::remove_file(&old);
@@ -371,6 +376,9 @@ fn replace(file: &Path, _asset: &Asset) -> Result<(), ()> {
     if std::fs::rename(&fresh, &bundle).is_err() {
         let _ = std::fs::rename(&old, &bundle);
         return Err(());
+    }
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::remove_dir_all(dir);
     }
     let run = bundle.join("Contents").join("MacOS").join("saintmeter");
     match Command::new(&run).spawn() {
