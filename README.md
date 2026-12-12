@@ -2,12 +2,12 @@
 
 ## download
 
-version 0.1.5, windows and mac.
+version 0.1.6, windows and mac.
 
-- [saintmeter-0.1.5-windows-x64.exe](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.5/saintmeter-0.1.5-windows-x64.exe) - the app itself, one file, nothing to install.
-- [saintmeter-0.1.5-windows-x64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.5/saintmeter-0.1.5-windows-x64.zip) - the same exe in a zip.
-- [saintmeter-0.1.5-macos-arm64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.5/saintmeter-0.1.5-macos-arm64.zip) - holds `saintmeter.app` for apple silicon, drag it to applications.
-- [saintmeter-0.1.5-macos-x64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.5/saintmeter-0.1.5-macos-x64.zip) - the same app for intel macs.
+- [saintmeter-0.1.6-windows-x64.exe](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.6/saintmeter-0.1.6-windows-x64.exe) - the app itself, one file, nothing to install.
+- [saintmeter-0.1.6-windows-x64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.6/saintmeter-0.1.6-windows-x64.zip) - the same exe in a zip.
+- [saintmeter-0.1.6-macos-arm64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.6/saintmeter-0.1.6-macos-arm64.zip) - holds `saintmeter.app` for apple silicon, drag it to applications.
+- [saintmeter-0.1.6-macos-x64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v0.1.6/saintmeter-0.1.6-macos-x64.zip) - the same app for intel macs.
 
 the build is not notarized: on mac, right click the app and choose open the first time.
 
@@ -58,6 +58,7 @@ and mac intel.
 - 0.1.3: auto update. no console window on windows any more.
 - 0.1.4: a menu under the name, and save of the numbers as a text file.
 - 0.1.5: the saved text holds every value of both tabs, and the history is gone.
+- 0.1.6: the saved text is laid out for a person to read.
 - next: uninstall.
 
 ## measure

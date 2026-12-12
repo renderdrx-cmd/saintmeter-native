@@ -95,90 +95,140 @@ pub struct Reference<'a> {
     pub lra: f64,
 }
 
-/// the saved text: plain lines of a name and a value, under small headers.
-/// every number the two tabs show, and nothing a machine has to read.
+/// the saved text: a short header, then one section per group of values. a
+/// person can read it top to bottom, and every line says what its number is
+/// and which unit it is in.
 pub fn document(saved: &Saved) -> String {
-    let mut out = format!("saintmeter {}\n\n", env!("CARGO_PKG_VERSION"));
+    let mut out = String::new();
+    out.push_str(&format!("saintMeter {}\n\n", env!("CARGO_PKG_VERSION")));
+    out.push_str(
+        "This file was written by saintMeter, a free loudness meter, after it analysed\n\
+         the track named below.\n\n",
+    );
+    out.push_str("https://github.com/renderdrx-cmd/saintmeter-native\n\n");
+    out.push_str(&format!("File: {}\n", saved.name));
+    out.push_str(&format!("Saved: {}\n", now()));
+    out.push_str(&format!("App: saintMeter {}\n", env!("CARGO_PKG_VERSION")));
 
-    out.push_str("track\n");
-    out.push_str(&format!("file: {}\n", saved.name));
-    out.push_str(&format!("date: {}\n", today()));
-    out.push_str(&format!("genre: {}\n", saved.genre));
+    section(&mut out, "TRACK");
+    out.push_str(&format!("Genre: {}\n", saved.genre));
     out.push_str(&format!(
-        "target: {} lufs, plus or minus {}\n",
+        "Target: {} LUFS, plus or minus {} LU\n",
         db(saved.target),
         db(saved.tolerance)
     ));
+    out.push_str(&format!("Duration: {} s\n", seconds(saved.duration)));
 
-    out.push_str("\nloudness\n");
-    out.push_str(&format!("integrated: {} lufs\n", db(saved.integrated)));
+    section(&mut out, "LOUDNESS");
+    out.push_str(&format!("Integrated: {} LUFS\n", db(saved.integrated)));
     if !saved.curve.is_empty() {
-        out.push_str("curve (1 s)\n");
+        out.push('\n');
+        out.push_str(&format!("{:<9}{}\n", "Time", "Loudness"));
         for (i, value) in saved.curve.iter().enumerate() {
-            out.push_str(&format!("{}: {} lufs\n", clock(i as f64), curve_db(*value)));
+            out.push_str(&format!("{:<9}{}\n", clock(i as f64), curve_lufs(*value)));
         }
     }
 
-    out.push_str("\ntrue peak\n");
-    out.push_str(&format!("value: {} dbtp\n", db(saved.true_peak)));
-
-    out.push_str("\nlra\n");
-    out.push_str(&format!("value: {} lu\n", db(saved.lra)));
-
-    out.push_str("\nverdict\n");
-    out.push_str(&format!("result: {}\n", saved.verdict));
+    section(&mut out, "TRUE PEAK");
     out.push_str(&format!(
-        "difference: {} lu\n",
-        signed(saved.integrated - saved.target)
+        "True Peak: {} dBTP (+{} oversampling)\n",
+        db(saved.true_peak),
+        oversampling(saved.sample_rate)
     ));
 
-    if let Some(reference) = &saved.reference {
-        out.push_str(&format!("\nreference\nfile: {}\n", reference.name));
-        out.push_str(&format!(
-            "integrated: {} lufs ({})\n",
-            db(reference.integrated),
-            signed(saved.integrated - reference.integrated)
-        ));
-        out.push_str(&format!(
-            "true peak: {} dbtp ({})\n",
-            db(reference.true_peak),
-            signed(saved.true_peak - reference.true_peak)
-        ));
-        out.push_str(&format!(
-            "lra: {} lu ({})\n",
-            db(reference.lra),
-            signed(saved.lra - reference.lra)
-        ));
+    section(&mut out, "LRA");
+    out.push_str(&format!("LRA: {} LU\n", db(saved.lra)));
+
+    section(&mut out, "VERDICT");
+    out.push_str(&format!("{}\n", verdict_line(saved)));
+
+    section(&mut out, "REFERENCE");
+    match &saved.reference {
+        Some(reference) => {
+            out.push_str(&format!("File: {}\n", reference.name));
+            out.push_str(&format!(
+                "Integrated: {} LUFS (main track {})\n",
+                db(reference.integrated),
+                signed(saved.integrated - reference.integrated)
+            ));
+            out.push_str(&format!(
+                "True Peak: {} dBTP (main track {})\n",
+                db(reference.true_peak),
+                signed(saved.true_peak - reference.true_peak)
+            ));
+            out.push_str(&format!(
+                "LRA: {} LU (main track {})\n",
+                db(reference.lra),
+                signed(saved.lra - reference.lra)
+            ));
+        }
+        None => out.push_str("None loaded.\n"),
     }
 
-    out.push_str("\nstreaming\n");
+    section(&mut out, "STREAMING");
+    out.push_str(&row(&format!(
+        "{:<14}{:<11}{:<10}{}",
+        "Service", "Target", "Result", "Clips"
+    )));
     for service in SERVICES {
         let change = service_change(service, saved.integrated);
         // where the track lands on that service, and its peak after the move.
         let lands = saved.integrated + change;
         let peak = saved.true_peak + change;
-        out.push_str(&format!(
-            "{}: {} lufs, change {}, clips: {}\n",
+        out.push_str(&row(&format!(
+            "{:<14}{:<11}{:<10}{}",
             service.name,
+            db(service.target),
             db(lands),
-            moved(change),
-            yes_no(peak > 0.0)
-        ));
+            if peak > 0.0 { "clips" } else { "" }
+        )));
     }
 
-    out.push_str("\nanalysis\n");
-    out.push_str(&format!("sample rate: {} hz\n", saved.sample_rate));
-    out.push_str(&format!("channels: {}\n", saved.channels.max(1)));
-    out.push_str(&format!("duration: {} s\n", seconds(saved.duration)));
-    out.push_str(&format!("block: {BLOCK_MS} ms\n"));
-    out.push_str(&format!("step: {STEP_MS} ms\n"));
-    out.push_str(&format!("short term window: {SHORT_TERM_S} s\n"));
-    out.push_str(&format!(
-        "true peak oversampling: {:.1}x to {} khz\n",
-        PEAK_RATE as f64 / saved.sample_rate.max(1) as f64,
-        PEAK_RATE / 1000
-    ));
+    section(&mut out, "ANALYSIS");
+    out.push_str(&format!("Sample rate: {} Hz\n", saved.sample_rate));
+    out.push_str(&format!("Channels: {}\n", saved.channels.max(1)));
+    out.push_str(&format!("Block: {BLOCK_MS} ms\n"));
+    out.push_str(&format!("Step: {STEP_MS} ms\n"));
+    out.push_str(&format!("Short-term window: {SHORT_TERM_S:.1} s\n"));
     out
+}
+
+/// a heading in capitals with a thin line of dashes under it, and a blank
+/// line above.
+fn section(out: &mut String, name: &str) {
+    out.push('\n');
+    out.push_str(name);
+    out.push('\n');
+    for _ in 0..name.chars().count() {
+        out.push('-');
+    }
+    out.push('\n');
+}
+
+/// one row of the streaming table, without the spaces that would trail a short
+/// last column.
+fn row(line: &str) -> String {
+    format!("{}\n", line.trim_end())
+}
+
+/// the verdict as a sentence, with the distance to the target.
+fn verdict_line(saved: &Saved) -> String {
+    let diff = saved.integrated - saved.target;
+    let word = match saved.verdict {
+        Verdict::Ok => "on target",
+        Verdict::BitQuiet => "a little quiet",
+        Verdict::TooQuiet => "quiet",
+        Verdict::BitLoud => "a little loud",
+        Verdict::TooLoud => "loud",
+    };
+    let distance = if saved.verdict == Verdict::Ok {
+        format!("{} LU from the target", signed(diff))
+    } else if diff < 0.0 {
+        format!("{} LU below the target", db(diff))
+    } else {
+        format!("{} LU above the target", db(diff))
+    };
+    format!("Verdict: {word}, {distance}")
 }
 
 /// one decimal, or an en dash when there is nothing to show.
@@ -198,25 +248,22 @@ fn signed(value: f64) -> String {
     }
 }
 
-fn yes_no(flag: bool) -> &'static str {
-    if flag { "yes" } else { "no" }
+/// the true peak rate over the rate of the file, as the app reads it.
+fn oversampling(sample_rate: u32) -> String {
+    format!(
+        "{:.1}x to {} kHz",
+        PEAK_RATE as f64 / sample_rate.max(1) as f64,
+        PEAK_RATE / 1000
+    )
 }
 
-/// the change a service makes, as its row of the table shows it.
-fn moved(change: f64) -> String {
-    if change.abs() < 0.05 {
-        "none".to_string()
-    } else {
-        signed(change)
-    }
-}
-
-/// one decimal, or an en dash where the curve has no reading yet.
-fn curve_db(value: f32) -> String {
+/// one decimal with its unit, or an en dash where the curve has no reading
+/// yet.
+fn curve_lufs(value: f32) -> String {
     if value.is_finite() && value > f32::MIN {
-        format!("{value:.1}")
+        format!("{value:.1} LUFS")
     } else {
-        "\u{2013}".to_string()
+        "\u{2013} LUFS".to_string()
     }
 }
 
@@ -416,69 +463,106 @@ mod tests {
             }),
         };
         let text = document(&saved);
-        assert!(text.starts_with(&format!("saintmeter {}\n\n", env!("CARGO_PKG_VERSION"))));
+        assert!(text.starts_with(&format!("saintMeter {}\n\n", env!("CARGO_PKG_VERSION"))));
+        assert!(text.contains(
+            "This file was written by saintMeter, a free loudness meter, after it analysed\n\
+             the track named below.\n"
+        ));
+        assert!(text.contains("https://github.com/renderdrx-cmd/saintmeter-native\n"));
         for line in [
-            "track",
-            "file: mix.wav",
-            "genre: techno",
-            "target: -8.5 lufs, plus or minus 1.5",
-            "loudness",
-            "integrated: -8.2 lufs",
-            "curve (1 s)",
-            "0:00: -8.2 lufs",
-            "0:01: -8.4 lufs",
-            "0:02: -8.0 lufs",
-            "true peak",
-            "value: -0.4 dbtp",
-            "lra",
-            "value: 5.4 lu",
-            "verdict",
-            "result: ok",
-            "difference: +0.3 lu",
-            "reference",
-            "file: ref.wav",
-            "integrated: -14.0 lufs (+5.8)",
-            "true peak: -1.0 dbtp (+0.6)",
-            "lra: 6.0 lu (-0.6)",
-            "streaming",
-            // spotify turns this one down: -8.2 to -14 is -5.8
-            "spotify: -14.0 lufs, change -5.8, clips: no",
-            "apple music: -16.0 lufs, change -7.8, clips: no",
-            "youtube: -14.0 lufs, change -5.8, clips: no",
-            "deezer: -15.0 lufs, change -6.8, clips: no",
-            "analysis",
-            "sample rate: 48000 hz",
-            "channels: 2",
-            "duration: 225.00 s",
-            "block: 400 ms",
-            "step: 100 ms",
-            "short term window: 3 s",
-            "true peak oversampling: 4.0x to 192 khz",
+            "File: mix.wav",
+            "TRACK",
+            "-----",
+            "Genre: techno",
+            "Target: -8.5 LUFS, plus or minus 1.5 LU",
+            "Duration: 225.00 s",
+            "LOUDNESS",
+            "--------",
+            "Integrated: -8.2 LUFS",
+            "Time     Loudness",
+            "0:00     -8.2 LUFS",
+            "0:01     -8.4 LUFS",
+            "0:02     -8.0 LUFS",
+            "TRUE PEAK",
+            "---------",
+            "True Peak: -0.4 dBTP (+4.0x to 192 kHz oversampling)",
+            "LRA",
+            "---",
+            "LRA: 5.4 LU",
+            "VERDICT",
+            "-------",
+            "Verdict: on target, +0.3 LU from the target",
+            "REFERENCE",
+            "---------",
+            "File: ref.wav",
+            "Integrated: -14.0 LUFS (main track +5.8)",
+            "True Peak: -1.0 dBTP (main track +0.6)",
+            "LRA: 6.0 LU (main track -0.6)",
+            "STREAMING",
+            "---------",
+            "Service       Target     Result    Clips",
+            "ANALYSIS",
+            "--------",
+            "Sample rate: 48000 Hz",
+            "Channels: 2",
+            "Block: 400 ms",
+            "Step: 100 ms",
+            "Short-term window: 3.0 s",
         ] {
             assert!(
                 text.lines().any(|l| l == line),
                 "missing {line:?} in\n{text}"
             );
         }
-        // every group has its small header, in the order the app reads them.
-        for header in [
-            "track",
-            "loudness",
-            "true peak",
-            "lra",
-            "verdict",
-            "reference",
-            "streaming",
-            "analysis",
+        // the app line carries the version of this build.
+        assert!(text.contains(&format!("App: saintMeter {}\n", env!("CARGO_PKG_VERSION"))));
+        // spotify turns this one down: -8.2 to -14, with no clip.
+        let spotify = text.lines().find(|l| l.starts_with("spotify")).unwrap();
+        assert_eq!(&spotify[14..19], "-14.0", "{spotify:?}");
+        assert_eq!(&spotify[25..30], "-14.0", "{spotify:?}");
+        // no row of this table clips.
+        assert!(!text.contains("clips"));
+        // every heading is in capitals, with a blank line above it and a line
+        // of dashes under it.
+        for heading in [
+            "TRACK",
+            "LOUDNESS",
+            "TRUE PEAK",
+            "LRA",
+            "VERDICT",
+            "REFERENCE",
+            "STREAMING",
+            "ANALYSIS",
         ] {
+            let dashes = "-".repeat(heading.len());
             assert!(
-                text.contains(&format!("\n{header}\n")),
-                "no header {header:?} in\n{text}"
+                text.contains(&format!("\n\n{heading}\n{dashes}\n")),
+                "no heading {heading:?} in\n{text}"
             );
         }
-        // one line per value, no commas between fields, no csv.
+        // the table lines up: every row starts its target and result at the
+        // same column, with spaces and no tabs.
+        for name in [
+            "spotify",
+            "apple music",
+            "youtube",
+            "tidal",
+            "amazon music",
+            "deezer",
+        ] {
+            let row = text
+                .lines()
+                .find(|l| l.starts_with(name))
+                .unwrap_or_else(|| panic!("no row for {name} in\n{text}"));
+            assert_eq!(&row[14..15], "-", "column of the target {row:?}");
+            assert_eq!(&row[25..26], "-", "column of the result {row:?}");
+            assert_eq!(row.len(), row.trim_end().len(), "trailing space {row:?}");
+        }
+        // no tabs, no csv, no markup.
+        assert!(!text.contains('\t'));
         assert!(!text.contains('"'));
-        assert!(!text.contains('{'));
+        assert!(!text.contains('|'));
+        assert!(!text.contains('#'));
         assert!(text.ends_with('\n'));
     }
 
@@ -500,14 +584,16 @@ mod tests {
             reference: None,
         };
         let text = document(&saved);
-        assert!(!text.contains("reference"));
-        assert!(text.contains("result: too quiet"));
-        // spotify turns a quiet track up: -16.5 to -14, peak 1.3 above 0
-        assert!(text.contains("spotify: -14.0 lufs, change +2.5, clips: yes"));
+        // the section stays, and says there is nothing in it.
+        assert!(text.contains("\n\nREFERENCE\n---------\nNone loaded.\n"));
+        assert!(text.contains("Verdict: quiet, -4.0 LU below the target"));
+        // spotify turns a quiet track up: -16.5 to -14, peak 2.3 above 0.
+        let spotify = text.lines().find(|l| l.starts_with("spotify")).unwrap();
+        assert_eq!(&spotify[35..], "clips", "{spotify:?}");
         // a rate that is no exact multiple keeps one decimal.
-        assert!(text.contains("true peak oversampling: 4.4x to 192 khz"));
-        // no curve, no empty group.
-        assert!(!text.contains("curve"));
+        assert!(text.contains("True Peak: -0.2 dBTP (+4.4x to 192 kHz oversampling)"));
+        // no curve, no empty list under it.
+        assert!(!text.contains("Time     Loudness"));
     }
 
     #[test]
@@ -528,11 +614,11 @@ mod tests {
             reference: None,
         };
         let text = document(&saved);
-        assert!(text.contains("integrated: \u{2013} lufs"));
-        assert!(text.contains("spotify: \u{2013} lufs, change \u{2013}, clips: no"));
+        assert!(text.contains("Integrated: \u{2013} LUFS"));
+        assert!(text.contains("spotify       -14.0      \u{2013}\n"));
         // a point of the curve with no reading yet is a dash too.
-        assert!(text.contains("0:00: \u{2013} lufs"));
-        assert!(text.contains("0:01: -3.0 lufs"));
+        assert!(text.contains("0:00     \u{2013} LUFS"));
+        assert!(text.contains("0:01     -3.0 LUFS"));
     }
 
     #[test]
