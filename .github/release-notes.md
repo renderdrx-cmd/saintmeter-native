@@ -1,21 +1,18 @@
 saintmeter measures a track: lufs, true peak and lra, against a genre target.
 one file, native, no webview. your audio never leaves the device.
 
-a click on the empty area opens the file picker now, the same one the "open file"
-link in the corner opens. the look of the area does not change: the cursor turns
-into a hand over it. dragging a file onto it works as before.
+a long file does not freeze the window any more. the file is read and measured
+on a worker thread that leaves a core for the window, so the window keeps
+drawing and can be dragged the whole time.
+the numbers come while the file is still measured: a faint "analysing…" line
+first, then the length, then the numbers for the part that is done, and the
+curve fills up in the advanced view. a 10 minute stereo file shows its first
+number after 0.7 s instead of 5 s.
+opening or dropping another file stops the one that runs, so two files never
+mix.
 
-on mac there is a dmg: open it, drag saintmeter into the applications folder, and
-that is the install. it holds the app and a link to /Applications, it is signed
-ad hoc so macOS does not call it damaged, and it opens with a double click. the
-zip stays as the fallback.
-
-windows: saintmeter-0.1.12-windows-x64-setup.exe is the normal download. mac:
-the dmg for your chip: saintmeter-0.1.12-macos-arm64.dmg or
-saintmeter-0.1.12-macos-x64.dmg.
-
-the setup installs for this user only, without an admin prompt, at
-%LOCALAPPDATA%\Programs\saintmeter, and updates replace that installed exe.
+windows: saintmeter-0.1.13-windows-x64-setup.exe is the normal download. mac:
+saintmeter-0.1.13-macos-arm64.dmg or saintmeter-0.1.13-macos-x64.dmg.
 
 not notarized: if macOS says it cannot check the developer, right click the app
 and choose open the first time.

@@ -2,11 +2,13 @@
 // old app closely: same sizes, colors and positions.
 
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 use crate::audio::{self, Player, Track};
-use crate::loudness::{Analysis, Meter};
+use crate::loudness::{Analysis, Meter, Work};
 use crate::model::{GENRES, SERVICES, Verdict, service_text};
 use crate::report;
 use crate::settings::{self, Action, Binding, Settings, Shortcuts};
@@ -120,10 +122,19 @@ impl Place {
     }
 }
 
+/// what a file has to show while it is still being measured: the part of the
+/// curve that is done, and the numbers for that part.
+struct Partial {
+    duration: f64,
+    line: Vec<f32>,
+}
+
 #[derive(Default)]
 struct Loaded {
     track: Option<Track>,
     measure: Option<Measure>,
+    /// the curve so far, while the file is still being read.
+    partial: Option<Partial>,
     loading: bool,
     failed: bool,
     /// the spot this track keeps while the other one plays.
@@ -146,9 +157,27 @@ impl Loaded {
     }
 }
 
+/// a word from the thread that reads and measures a file.
+enum Msg {
+    /// the file is read: its length is known, the numbers are not yet.
+    Length {
+        duration: f64,
+    },
+    /// the numbers for the part measured so far, and the curve for it.
+    Part {
+        analysis: Analysis,
+        line: Vec<f32>,
+    },
+    Done(Box<(Track, Measure)>),
+    Failed(String),
+}
+
 struct Pending {
     slot: Slot,
-    rx: Receiver<Result<(Track, Measure), String>>,
+    /// set when another file takes this slot: the thread stops at its next
+    /// step and says nothing more.
+    cancel: Arc<AtomicBool>,
+    rx: Receiver<Msg>,
 }
 
 pub struct App {
@@ -325,30 +354,46 @@ impl App {
         self.save_settings();
     }
 
-    /// read the file in a thread so the window keeps drawing.
+    /// read the file in a thread so the window keeps drawing, and show what it
+    /// has as soon as it has it.
     fn begin_load(&mut self, slot: Slot, path: PathBuf) {
+        // one file per slot. the old read stops at its next step, and its late
+        // words are dropped, so two files never meet.
+        self.cancel(slot);
         match slot {
             Slot::Main => {
                 self.main.loading = true;
                 self.main.failed = false;
+                self.main.partial = None;
+                self.live = None;
+                self.live_at = 0.0;
             }
             Slot::Ref => {
                 self.reference.loading = true;
                 self.reference.failed = false;
+                self.reference.partial = None;
             }
         }
         let (tx, rx) = channel();
-        std::thread::spawn(move || {
-            // decode and measure away from the window, so it keeps drawing.
-            let result = audio::decode::decode(&path).map(|track| {
-                let meter = Meter::new(&track.samples, track.channels, track.sample_rate);
-                let full = meter.full();
-                let line = meter.line(1.0);
-                (track, Measure { full, meter, line })
-            });
-            let _ = tx.send(result);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.pending.push(Pending {
+            slot,
+            cancel: cancel.clone(),
+            rx,
         });
-        self.pending.push(Pending { slot, rx });
+        std::thread::spawn(move || read_file(path, cancel, tx));
+    }
+
+    /// stop the read that is running for this slot, if there is one.
+    fn cancel(&mut self, slot: Slot) {
+        self.pending.retain(|pending| {
+            if pending.slot == slot {
+                pending.cancel.store(true, Ordering::Relaxed);
+                false
+            } else {
+                true
+            }
+        });
     }
 
     /// what one shortcut does.
@@ -382,6 +427,8 @@ impl App {
 
     /// forget the loaded track and go back to the empty window.
     fn clear(&mut self) {
+        // a file still being read belongs to the track that is going away.
+        self.cancel(Slot::Main);
         self.main.clear();
         self.player.clear();
         self.live = None;
@@ -491,54 +538,159 @@ impl App {
         let mut busy = false;
         for pending in waiting {
             let slot = pending.slot;
-            match pending.rx.try_recv() {
-                Ok(result) => {
-                    let loaded = match slot {
-                        Slot::Main => &mut self.main,
-                        Slot::Ref => &mut self.reference,
-                    };
-                    loaded.loading = false;
-                    match result {
-                        Ok((track, measure)) => {
-                            if slot == Slot::Main {
-                                self.player.load(&track);
-                                self.live = Some(measure.full);
-                                self.live_at = 0.0;
-                            }
-                            loaded.track = Some(track);
-                            loaded.measure = Some(measure);
-                            loaded.failed = false;
-                            // a new track starts at the top. a reference plays
-                            // the moment it is switched to.
-                            loaded.place = match slot {
-                                Slot::Main => Place::default(),
-                                Slot::Ref => Place::start(),
-                            };
+            // every word that is there now, so the newest numbers win.
+            let mut finished = false;
+            loop {
+                match pending.rx.try_recv() {
+                    Ok(Msg::Length { duration }) => {
+                        let loaded = match slot {
+                            Slot::Main => &mut self.main,
+                            Slot::Ref => &mut self.reference,
+                        };
+                        loaded.partial = Some(Partial {
+                            duration,
+                            line: Vec::new(),
+                        });
+                    }
+                    Ok(Msg::Part { analysis, line }) => {
+                        if slot == Slot::Main {
+                            // the numbers take the place of the faint line, one
+                            // step at a time, and the curve fills under them.
+                            self.live = Some(analysis);
+                            self.live_at = 0.0;
                         }
-                        Err(msg) => {
-                            eprintln!("load failed: {msg}");
-                            loaded.failed = true;
-                            loaded.track = None;
-                            loaded.measure = None;
-                            if slot == Slot::Main {
-                                self.live = None;
-                                self.live_at = 0.0;
-                            }
+                        let loaded = match slot {
+                            Slot::Main => &mut self.main,
+                            Slot::Ref => &mut self.reference,
+                        };
+                        if let Some(partial) = loaded.partial.as_mut() {
+                            partial.line = line;
                         }
+                        ctx.request_repaint();
+                    }
+                    Ok(Msg::Done(result)) => {
+                        let (track, measure) = *result;
+                        let loaded = match slot {
+                            Slot::Main => &mut self.main,
+                            Slot::Ref => &mut self.reference,
+                        };
+                        loaded.loading = false;
+                        loaded.partial = None;
+                        loaded.failed = false;
+                        if slot == Slot::Main {
+                            self.player.load(&track);
+                            self.live = Some(measure.full);
+                            self.live_at = 0.0;
+                        }
+                        loaded.track = Some(track);
+                        loaded.measure = Some(measure);
+                        // a new track starts at the top. a reference plays the
+                        // moment it is switched to.
+                        loaded.place = match slot {
+                            Slot::Main => Place::default(),
+                            Slot::Ref => Place::start(),
+                        };
+                        finished = true;
+                    }
+                    Ok(Msg::Failed(msg)) => {
+                        eprintln!("load failed: {msg}");
+                        let loaded = match slot {
+                            Slot::Main => &mut self.main,
+                            Slot::Ref => &mut self.reference,
+                        };
+                        loaded.loading = false;
+                        loaded.partial = None;
+                        loaded.failed = true;
+                        loaded.track = None;
+                        loaded.measure = None;
+                        if slot == Slot::Main {
+                            self.live = None;
+                            self.live_at = 0.0;
+                        }
+                        finished = true;
+                    }
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        // the thread stopped without a word: a cancel, or a
+                        // crash. nothing is left to wait for.
+                        let loaded = match slot {
+                            Slot::Main => &mut self.main,
+                            Slot::Ref => &mut self.reference,
+                        };
+                        loaded.loading = false;
+                        loaded.partial = None;
+                        finished = true;
+                        break;
                     }
                 }
-                Err(TryRecvError::Empty) => {
-                    busy = true;
-                    still.push(pending);
-                }
-                Err(TryRecvError::Disconnected) => {}
             }
+            if finished {
+                let loaded = match slot {
+                    Slot::Main => &mut self.main,
+                    Slot::Ref => &mut self.reference,
+                };
+                loaded.loading = false;
+                continue;
+            }
+            busy = true;
+            still.push(pending);
         }
         self.pending = still;
         if busy {
             ctx.request_repaint_after(Duration::from_millis(50));
         }
     }
+}
+
+/// read and measure one file, away from the window, and say what it has as it
+/// goes: the length first, then the numbers and the curve for the part that is
+/// done. `cancel` stops it at the next step when another file takes the slot.
+/// the samples are moved to the window at the end, never copied for the worker.
+fn read_file(path: PathBuf, cancel: Arc<AtomicBool>, tx: Sender<Msg>) {
+    let track = match audio::decode::decode(&path) {
+        Ok(track) => track,
+        Err(msg) => {
+            let _ = tx.send(Msg::Failed(msg));
+            return;
+        }
+    };
+    let duration = track.duration();
+    if tx.send(Msg::Length { duration }).is_err() {
+        return;
+    }
+    let mut work = Work::start(&track.samples, track.channels, track.sample_rate);
+    // the curve grows by the whole seconds that are measured, so a step costs
+    // only the points it adds.
+    let mut line: Vec<f32> = Vec::new();
+    let mut second = 0usize;
+    while !work.done() {
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        work.progress(&track.samples);
+        let meter = work.meter();
+        let done = meter.duration();
+        while (second as f64) <= done {
+            let lufs = meter.upto(second as f64).integrated;
+            line.push(if lufs.is_finite() {
+                lufs as f32
+            } else {
+                f32::MIN
+            });
+            second += 1;
+        }
+        let msg = Msg::Part {
+            analysis: meter.full(),
+            line: line.clone(),
+        };
+        if tx.send(msg).is_err() {
+            return;
+        }
+    }
+    let meter = work.meter();
+    let full = meter.full();
+    let line = meter.line(1.0);
+    let _ = tx.send(Msg::Done(Box::new((track, Measure { full, meter, line }))));
 }
 
 fn load_gear(ctx: &egui::Context) -> Option<TextureHandle> {
@@ -928,15 +1080,28 @@ impl App {
         let Some(live) = self.live else {
             let cx = content.center().x;
             let cy = content.center().y;
-            theme::centered(painter, cx, cy - 18.0, "drop a file", 26.0, c.text_dim);
-            theme::centered(
-                painter,
-                cx,
-                cy + 16.0,
-                "files stay on your device",
-                9.0,
-                c.text_ghost,
-            );
+            // a file that is still being measured says so in the same faint
+            // line that "drop a file" stands in, and the numbers replace it.
+            if self.main.loading {
+                theme::centered(
+                    painter,
+                    cx,
+                    cy - 18.0,
+                    "analysing\u{2026}",
+                    26.0,
+                    c.text_dim,
+                );
+            } else {
+                theme::centered(painter, cx, cy - 18.0, "drop a file", 26.0, c.text_dim);
+                theme::centered(
+                    painter,
+                    cx,
+                    cy + 16.0,
+                    "files stay on your device",
+                    9.0,
+                    c.text_ghost,
+                );
+            }
             // the empty area is the drop area, so a left click on it opens the
             // same picker as the link in the header. it looks the same either
             // way: only the cursor tells you it can be clicked.
@@ -1837,12 +2002,31 @@ impl App {
         painter.line_segment([chart.right_bottom(), chart.left_bottom()], s);
         painter.line_segment([chart.left_bottom(), chart.left_top()], s);
 
+        // the curve of the measured part, while the rest still runs, and the
+        // curve of the whole track once it is done.
         let Some((duration, line)) = self
             .main
             .measure
             .as_ref()
             .map(|m| (m.full.duration.max(0.1), m.line.clone()))
+            .or_else(|| {
+                self.main
+                    .partial
+                    .as_ref()
+                    .map(|p| (p.duration.max(0.1), p.line.clone()))
+            })
         else {
+            if self.main.loading {
+                theme::centered(
+                    painter,
+                    chart.center().x,
+                    chart.center().y - 14.0,
+                    "analysing\u{2026}",
+                    12.0,
+                    c.text_faint,
+                );
+                return;
+            }
             theme::centered(
                 painter,
                 chart.center().x,

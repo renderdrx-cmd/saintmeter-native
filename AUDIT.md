@@ -291,8 +291,41 @@ are the two numbers engineers watch while the track plays.
 
 ### P8. The window is blocked for seconds while the true peak is computed
 
-*(Still open in 0.1.11. The edge fix adds no measurable time: 10 min of stereo
-still builds the metre in about 5 s.)*
+*(Fixed in 0.1.13.)* The read and the measure already ran on a worker thread,
+but the worker took every core and said nothing until the end, so the window
+starved and showed nothing for the whole 5 s.
+
+What changed: `src/loudness/mod.rs` gained `Work`, which takes the k-weighted
+chunk sums in one pass and then the true peak a group of tiles at a time. A
+group is `span / 24`, and the tile peaks use one core less than the machine
+has, so the window keeps a core of its own. `Meter::new` is now the same code
+with every step taken, so nothing about a number depends on the steps.
+
+`src/app.rs` sends three kinds of word back: the length, the numbers and curve
+of each step, and the finished track with its metre. The basic view shows a
+faint `analysing…` in the place of `drop a file` until the first step, then the
+numbers; the advanced view draws the curve as it fills. A new file for the same
+slot sets the cancel flag and takes the old one's place, so two files never
+mix.
+
+What it costs now, measured on this machine (12 cores) with
+tests/audit_timing.rs, 10 min stereo:
+
+| | before | after |
+| --- | --- | --- |
+| first number, 48 kHz | 5.1 s | **0.73 s** (decode 0.22 s + first step 0.51 s) |
+| first number, 44.1 kHz | 4.9 s | **0.70 s** (decode 0.19 s + first step 0.51 s) |
+| whole track, 48 kHz | 4.9 s | 5.40 s |
+| whole track, 44.1 kHz | 5.1 s | 5.98 s |
+| window answers during the run | no, about 5 s | yes, one core stays free |
+
+The totals grew by 5 to 15 percent: one core is kept for the window and the
+finished metre is built once more for the last step. A 10 min stereo file at
+48 kHz costs 230 MB for its samples while it is analysed (the worker owns that
+buffer and moves it to the window at the end, there is no second copy), plus
+about 150 KB for the metre and under 100 KB for the part messages. While it
+plays, the player holds a second buffer converted to the device rate and
+channel count, which is another 230 MB on a 48 kHz stereo device.
 
 `src/loudness/mod.rs`, `Meter::new()` builds every true peak tile before the
 first number appears. Measured in release mode:

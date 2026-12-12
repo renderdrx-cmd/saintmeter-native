@@ -325,14 +325,20 @@ fn range_lu(sums: &[Vec<f64>], w: &[f64], chunk_len: usize, chunks: usize) -> Ra
     }
 }
 
-/// the true peak of every span, on all cores: the interpolation is the slow
-/// part of a measure, and the spans do not need each other.
-fn tile_peaks(samples: &[f32], channels: usize, rate: u32, spans: &[(usize, usize)]) -> Vec<f64> {
+/// how many pieces a measure is shown in while it runs: one message every so
+/// often, so the window has something to draw without being busy.
+const STEPS: usize = 24;
+
+/// the true peak of every span, on the cores the window leaves free: the
+/// interpolation is the slow part of a measure, and the spans do not need each
+/// other. one core stays out, so the window keeps drawing and stays draggable.
+fn peaks_of(samples: &[f32], channels: usize, rate: u32, spans: &[(usize, usize)]) -> Vec<f64> {
     let mut peaks = vec![f64::NEG_INFINITY; spans.len()];
     let cores = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1)
-        .min(8)
+        .saturating_sub(1)
+        .clamp(1, 8)
         .min(spans.len().max(1));
     if cores < 2 {
         for (slot, (a, b)) in peaks.iter_mut().zip(spans) {
@@ -370,8 +376,26 @@ pub struct Meter {
     peaks: Vec<f64>,
 }
 
-impl Meter {
-    pub fn new(samples: &[f32], channels: usize, samplerate: u32) -> Self {
+/// a measure of a track, worked out in steps: the k-weighted chunk sums come
+/// in one pass, the true peak comes a group of tiles at a time. a long track
+/// shows its numbers while the rest still runs, and the answer is the same
+/// however many steps it took.
+pub struct Work {
+    rate: u32,
+    channels: usize,
+    frames: usize,
+    chunk_len: usize,
+    sums: Vec<Vec<f64>>,
+    /// frames per peak tile, one per loudness chunk.
+    tile: usize,
+    spans: Vec<(usize, usize)>,
+    peaks: Vec<f64>,
+    done: usize,
+    batch: usize,
+}
+
+impl Work {
+    pub fn start(samples: &[f32], channels: usize, samplerate: u32) -> Self {
         let channels = channels.max(1);
         let rate = samplerate.max(1);
         let frames = samples.len() / channels;
@@ -385,16 +409,68 @@ impl Meter {
             spans.push((start, end));
             start = end;
         }
-        let peaks = tile_peaks(samples, channels, rate, &spans);
+        let batch = spans.len().div_ceil(STEPS).max(1);
+        let peaks = Vec::with_capacity(spans.len());
         Self {
-            samplerate: rate,
+            rate,
+            channels,
             frames,
             chunk_len,
             sums,
-            w: weights(channels),
             tile,
+            spans,
             peaks,
+            done: 0,
+            batch,
         }
+    }
+
+    /// the next group of tiles, and nothing else. the spans are independent, so
+    /// stopping here leaves a smaller but true metre behind.
+    pub fn progress(&mut self, samples: &[f32]) {
+        let end = (self.done + self.batch).min(self.spans.len());
+        let peaks = peaks_of(
+            samples,
+            self.channels,
+            self.rate,
+            &self.spans[self.done..end],
+        );
+        self.peaks.extend_from_slice(&peaks);
+        self.done = end;
+    }
+
+    pub fn done(&self) -> bool {
+        self.done >= self.spans.len()
+    }
+
+    /// the metre of the part that is measured so far. its numbers are the same
+    /// as the ones the whole track gives up to that point.
+    pub fn meter(&self) -> Meter {
+        let frames = if self.done >= self.spans.len() {
+            self.frames
+        } else {
+            self.done * self.tile
+        };
+        let chunks = (frames / self.chunk_len).min(self.sums.len());
+        Meter {
+            samplerate: self.rate,
+            frames,
+            chunk_len: self.chunk_len,
+            sums: self.sums[..chunks].to_vec(),
+            w: weights(self.channels),
+            tile: self.tile,
+            peaks: self.peaks.clone(),
+        }
+    }
+}
+
+impl Meter {
+    pub fn new(samples: &[f32], channels: usize, samplerate: u32) -> Self {
+        let mut work = Work::start(samples, channels, samplerate);
+        while !work.done() {
+            work.progress(samples);
+        }
+        work.meter()
     }
 
     pub fn duration(&self) -> f64 {
@@ -487,6 +563,58 @@ mod tests {
             out.push(*s);
         }
         out
+    }
+
+    /// a metre that grows in steps gives the same numbers as one built in a
+    /// single call: the window can show the part that is done without the
+    /// answer moving at the end.
+    #[test]
+    fn a_metre_built_in_steps_matches_the_whole_one() {
+        let mut mono = sine(1000.0, -25.0, 4.0);
+        mono.extend(sine(1000.0, -12.0, 4.0));
+        let samples = stereo(&mono);
+        let one = Meter::new(&samples, 2, 48_000);
+        let whole = one.full();
+        let mut work = Work::start(&samples, 2, 48_000);
+        let mut steps = 0;
+        while !work.done() {
+            work.progress(&samples);
+            steps += 1;
+        }
+        assert!(steps > 1, "steps {steps}");
+        let stepped = work.meter();
+        let got = stepped.full();
+        assert_eq!(got.integrated, whole.integrated);
+        assert_eq!(got.true_peak, whole.true_peak);
+        assert_eq!(got.lra, whole.lra);
+        assert_eq!(got.lra_low, whole.lra_low);
+        assert_eq!(got.lra_high, whole.lra_high);
+        assert_eq!(got.momentary_max, whole.momentary_max);
+        assert_eq!(got.short_term_max, whole.short_term_max);
+        // a 8 s track is shown in no more than the announced steps.
+        assert!(steps <= STEPS, "steps {steps}");
+    }
+
+    /// the numbers of a step are the true numbers for the part it covers, not
+    /// a guess: the whole metre read up to the same moment gives the same.
+    #[test]
+    fn a_step_reads_its_own_part() {
+        let mut mono = sine(1000.0, -30.0, 3.0);
+        mono.extend(sine(1000.0, -15.0, 5.0));
+        let samples = stereo(&mono);
+        let whole = Meter::new(&samples, 2, 48_000);
+        let mut work = Work::start(&samples, 2, 48_000);
+        work.progress(&samples);
+        let part = work.meter().full();
+        let upto = whole.upto(part.duration);
+        assert!(
+            part.duration > 0.0 && part.duration < 8.0,
+            "{}",
+            part.duration
+        );
+        assert_eq!(part.integrated, upto.integrated);
+        assert_eq!(part.true_peak, upto.true_peak);
+        assert_eq!(part.lra, upto.lra);
     }
 
     /// ebu tech 3341 case 1: a 1 khz sine at -23 dbfs in both channels reads
