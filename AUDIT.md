@@ -565,10 +565,12 @@ a 12 core windows machine, on 2026-12-12.
 
 1. **The macOS build is not notarized.** the app, the zip and the dmg are built
    by the mac runners, the dmg is mounted there, the app inside it and the link
-   to /Applications are checked, and the ad hoc signature verifies. the build was
-   also opened on a real Mac and it works there. what stays open is the warning:
-   a downloaded copy needs a right click and *open* the first time, and a
-   notarized build would need a paid developer account.
+   to /Applications are checked, and the ad hoc signature verifies. the apple
+   silicon build was also opened on a real Apple silicon Mac and it works there.
+   the intel build is built and checked in CI only: it was not opened on an intel
+   Mac. what stays open is the warning: a downloaded copy needs a right click and
+   *open* the first time, and a notarized build would need a paid developer
+   account.
 2. **The LRA still differs from ffmpeg by up to 0.4 LU** on a sparse step
    (4.36 against 4.8, explained in P1). the percentile is exact here and a
    histogram in ffmpeg, so one window decides it.

@@ -33,9 +33,11 @@ the mac build is signed ad hoc, so macOS does not call it damaged. it is not
 notarized: if macOS says it cannot check the developer, right click the app and
 choose *open* the first time. after that a double click is enough.
 
-the mac dmg is tested on a real Mac and works there: it opens, the app goes
-into applications, and it runs. it is not notarized, so a downloaded copy still
-needs the right click and *open* the first time.
+the mac dmg is tested on a real Apple silicon Mac and works there: it opens,
+the app goes into applications, and it runs. it is not notarized, so a
+downloaded copy still needs the right click and *open* the first time.
+
+the Intel dmg is built and checked in CI, but it was not opened on an Intel Mac.
 
 ## load a file
 
