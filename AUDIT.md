@@ -357,11 +357,15 @@ Apple than it will play.
 `src/model.rs`: `deezer -15.0, only_down: false`. The sources checked for this
 audit (2026) describe Deezer as turning down only. This may be wrong.
 
-### P12. Genre targets are house numbers, presented next to standards
+### P12. Genre targets are a taste, not a standard
 
-`src/model.rs`, `GENRES`. They are useful, but nothing in the app or in the
-saved text says they are a taste, not EBU R128. The saved text prints
-`Target: -9.5 LUFS, plus or minus 1.5 LU` without that context.
+`src/model.rs`, `GENRES`. The numbers are useful, but they are a taste, not
+EBU R128, and the saved text prints `Target: -9.5 LUFS, plus or minus 1.5 LU`
+without that context. **Partly closed in 1.0.1:** every entry now carries a
+comment with its source, the median of a 2026 survey of 314,876 released tracks
+or Apple's podcast figure, and the entries with no published number say
+"house value" rather than pretending to a measurement. What is still open is
+the wording: the app and the saved text do not repeat that word.
 
 ### P13. The oversampling text can confuse
 
@@ -582,7 +586,9 @@ a 12 core windows machine, on 2026-12-12.
    channels are laid out differently is measured in the stored order.
 5. **The streaming table** mixes documented and reported figures and lists
    deezer as turning quiet tracks up (P10, P11).
-6. **The genre targets are house numbers**, shown next to standards (P12).
+6. **Some genre targets are house values**, shown next to standards (P12).
+every number names its source in `src/model.rs`, and the ones without a
+published figure say so; the app and the saved text do not repeat the word.
 7. **Momentary and short-term loudness live in the saved text only**, not in the
    basic view (P7).
 

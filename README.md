@@ -9,20 +9,20 @@ https://github.com/renderdrx-cmd/saintmeter-native
 
 ## download
 
-version 1.0.0, windows and mac.
+version 1.0.1, windows and mac.
 
 on windows, take the setup:
 
-- [saintmeter-1.0.0-windows-x64-setup.exe](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v1.0.0/saintmeter-1.0.0-windows-x64-setup.exe) - the normal download. it installs for your user only, without an admin prompt, at `%LOCALAPPDATA%\Programs\saintmeter`, and puts one saintMeter entry in the start menu and one line in the installed apps list.
-- [saintmeter-1.0.0-windows-x64.exe](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v1.0.0/saintmeter-1.0.0-windows-x64.exe) - the portable app, one file, nothing to install. keep it in a folder of its own: it updates itself in place.
-- [saintmeter-1.0.0-windows-x64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v1.0.0/saintmeter-1.0.0-windows-x64.zip) - the same exe in a zip.
+- [saintmeter-1.0.1-windows-x64-setup.exe](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v1.0.1/saintmeter-1.0.1-windows-x64-setup.exe) - the normal download. it installs for your user only, without an admin prompt, at `%LOCALAPPDATA%\Programs\saintmeter`, and puts one saintMeter entry in the start menu and one line in the installed apps list.
+- [saintmeter-1.0.1-windows-x64.exe](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v1.0.1/saintmeter-1.0.1-windows-x64.exe) - the portable app, one file, nothing to install. keep it in a folder of its own: it updates itself in place.
+- [saintmeter-1.0.1-windows-x64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v1.0.1/saintmeter-1.0.1-windows-x64.zip) - the same exe in a zip.
 
 on mac, take the dmg for your chip:
 
-- [saintmeter-1.0.0-macos-arm64.dmg](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v1.0.0/saintmeter-1.0.0-macos-arm64.dmg) - apple silicon. open it, drag `saintmeter` into `Applications`.
-- [saintmeter-1.0.0-macos-x64.dmg](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v1.0.0/saintmeter-1.0.0-macos-x64.dmg) - intel macs, the same way.
-- [saintmeter-1.0.0-macos-arm64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v1.0.0/saintmeter-1.0.0-macos-arm64.zip) - the fallback: holds `saintmeter.app`, drag it to applications.
-- [saintmeter-1.0.0-macos-x64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v1.0.0/saintmeter-1.0.0-macos-x64.zip) - the same app for intel macs, as a zip.
+- [saintmeter-1.0.1-macos-arm64.dmg](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v1.0.1/saintmeter-1.0.1-macos-arm64.dmg) - apple silicon. open it, drag `saintmeter` into `Applications`.
+- [saintmeter-1.0.1-macos-x64.dmg](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v1.0.1/saintmeter-1.0.1-macos-x64.dmg) - intel macs, the same way.
+- [saintmeter-1.0.1-macos-arm64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v1.0.1/saintmeter-1.0.1-macos-arm64.zip) - the fallback: holds `saintmeter.app`, drag it to applications.
+- [saintmeter-1.0.1-macos-x64.zip](https://github.com/renderdrx-cmd/saintmeter-native/releases/download/v1.0.1/saintmeter-1.0.1-macos-x64.zip) - the same app for intel macs, as a zip.
 
 ## the warning the first time
 
@@ -79,8 +79,8 @@ and checks that the app opens it.
 - windows: `%APPDATA%\saintmeter\settings`
 - mac: `~/Library/Application Support/saintmeter/settings`
 
-one small text file: genre, theme, tooltips, auto update and your shortcuts.
-it is left alone by an update.
+one small text file: genre, theme, tooltips, auto update, the size and place of
+the window, and your shortcuts. it is left alone by an update.
 
 ## how to uninstall
 
@@ -103,12 +103,14 @@ straight to the maker, by email: renderdrx@gmail.com. the settings panel has a
 - load an audio file, show lufs, true peak and lra
 - loudness over time, with the genre target line
 - basic and advanced tabs
-- verdict against a genre target
+- verdict against a genre target, and that target on one line with the
+  streaming rows, with where the track lands against it
 - reference track with the difference to the main track
 - streaming changes per service
 - playback with the space bar
 - seek: a click or a drag on the curve, and the arrow keys for 5 seconds
 - auto update: a newer build is downloaded, checked and put in place
+- the window comes back at the size and in the place you left it
 - a menu under the name: open, save every number as text, clear, quit
 - settings: theme, tooltips, updates, shortcuts, report, feedback, uninstall
 
@@ -174,6 +176,7 @@ tools/make_icons.py  draws the app icon, the ico and the 1024 png for mac
 - 0.1.12: a click on the drop area opens the file picker, and a dmg for mac.
 - 0.1.13: a long file is measured without freezing the window, and its numbers come as they are made.
 - 1.0.0: the first release that is meant to last: the same app, with the loose ends tied.
+- 1.0.1: the genre target on the streaming line, with a word for where the track lands, and a window that opens where you left it.
 
 ## license
 

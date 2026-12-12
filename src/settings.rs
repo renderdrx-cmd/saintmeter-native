@@ -10,6 +10,67 @@ use crate::ui::theme::Theme;
 /// the file name, inside the app data folder.
 const FILE: &str = "settings";
 
+/// the size the window opens at the first time, and the smallest it can get.
+pub const DEFAULT_W: f32 = 1080.0;
+pub const DEFAULT_H: f32 = 720.0;
+pub const MIN_W: f32 = 720.0;
+pub const MIN_H: f32 = 520.0;
+
+/// the window as it was left: the top left corner of its frame and the size of
+/// what it draws, in screen points.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowState {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+impl WindowState {
+    /// true when the numbers can be a window at all: a size the app can draw
+    /// in, and a spot that is not from a screen long gone. where the window
+    /// really lands is decided against the monitor at start.
+    pub fn sensible(self) -> bool {
+        self.w >= MIN_W as i32
+            && self.h >= MIN_H as i32
+            && self.w <= 16384
+            && self.h <= 16384
+            && self.x.abs() <= 32768
+            && self.y.abs() <= 32768
+    }
+
+    /// the line in the settings file: `1080x720+120+80`.
+    fn text(self) -> String {
+        format!("{}x{}{:+}{:+}", self.w, self.h, self.x, self.y)
+    }
+
+    /// the same line back. none when it is not that shape.
+    fn parse(value: &str) -> Option<Self> {
+        let (w, rest) = value.split_once('x')?;
+        let w: i32 = w.trim().parse().ok()?;
+        // the rest is the height and the two signs: `720+120+80`, or
+        // `720-100+50` for a window on a screen left of the main one.
+        let mut parts = Vec::new();
+        let mut part = String::new();
+        for ch in rest.chars() {
+            if (ch == '+' || ch == '-') && !part.is_empty() {
+                parts.push(std::mem::take(&mut part));
+            }
+            part.push(ch);
+        }
+        parts.push(part);
+        if parts.len() != 3 {
+            return None;
+        }
+        Some(Self {
+            w,
+            h: parts[0].parse().ok()?,
+            x: parts[1].parse().ok()?,
+            y: parts[2].parse().ok()?,
+        })
+    }
+}
+
 /// one thing a key can do. play is first: it is the only action that starts
 /// with a key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -191,6 +252,9 @@ pub struct Settings {
     /// download and install a newer build when there is one. on by default.
     pub auto_update: bool,
     pub shortcuts: Shortcuts,
+    /// where and how big the window was when it was closed. none until the
+    /// first close on a system that reports the spot.
+    pub window: Option<WindowState>,
 }
 
 impl Default for Settings {
@@ -201,6 +265,7 @@ impl Default for Settings {
             tooltips: false,
             auto_update: true,
             shortcuts: Shortcuts::default(),
+            window: None,
         }
     }
 }
@@ -276,6 +341,9 @@ pub fn read(path: &Path) -> Settings {
                 "off" => settings.auto_update = false,
                 _ => {}
             },
+            // a value that cannot be a window is dropped here, and the app
+            // opens at its own size and spot.
+            "window" => settings.window = WindowState::parse(value).filter(|w| w.sensible()),
             _ => {}
         }
     }
@@ -324,6 +392,9 @@ pub fn write(path: &Path, settings: &Settings) -> std::io::Result<()> {
         tooltips,
         auto_update
     );
+    if let Some(window) = settings.window {
+        text.push_str(&format!("window = {}\n", window.text()));
+    }
     for action in Action::ALL {
         let key = settings
             .shortcuts
@@ -577,6 +648,57 @@ mod tests {
         assert!(!dir.join(FILE).exists());
         assert!(dir.join("keep.txt").exists());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_window_comes_back_as_it_was_left() {
+        let path = temp("window");
+        let settings = Settings {
+            window: Some(WindowState {
+                x: -1200,
+                y: 40,
+                w: 900,
+                h: 640,
+            }),
+            ..Default::default()
+        };
+        write(&path, &settings).unwrap();
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("window = 900x640-1200+40\n")
+        );
+        assert_eq!(read(&path), settings);
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    /// a window that cannot be one is dropped, so the app opens at its own
+    /// size instead of copying a number that makes no sense.
+    #[test]
+    fn a_window_value_that_cannot_be_one_is_dropped() {
+        let path = temp("bad window");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for bad in [
+            "window = 0x0+0+0\n",
+            "window = banana\n",
+            "window = 1080x720\n",
+            "window = 1080x720+100\n",
+            "window = 90000x90000+0+0\n",
+        ] {
+            std::fs::write(&path, bad).unwrap();
+            assert_eq!(read(&path).window, None, "{bad}");
+        }
+        std::fs::write(&path, "window = 1080x720+100+50\n").unwrap();
+        assert_eq!(
+            read(&path).window,
+            Some(WindowState {
+                x: 100,
+                y: 50,
+                w: 1080,
+                h: 720
+            })
+        );
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
     }
 
     #[test]

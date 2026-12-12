@@ -65,87 +65,126 @@ pub struct Genre {
 }
 
 /// all lowercase, short words.
+///
+/// where the numbers come from: the median integrated loudness of 314,876
+/// released tracks, measured in 2026 by freshlybakedstudios ("average lufs by
+/// genre"). a median is where most released tracks sit, not a rule. apple's
+/// podcast audio requirements give -16 db lkfs, plus or minus 1 db. a number
+/// marked "house" has no published source: it is the value mastering guides
+/// and engineers use, written to the half lu the app shows, not to a false
+/// precision.
+///
+/// the tolerance is the band the app calls "on target" against that genre:
+/// 1.5 lu is a house value, podcast takes apple's own 1 db, and the two quiet
+/// genres get 2 lu because their masters move more.
 pub const GENRES: &[Genre] = &[
+    // no published median for drum & bass. house value: between the -10 to -6
+    // a mastering guide gives for edm and the -5.3 median in a 2026 survey of
+    // drum & bass releases.
     Genre {
-        name: "hard techno / dnb",
+        name: "drum & bass / hard techno",
         target: -7.5,
         tolerance: 1.5,
     },
+    // house value: techno is not in the survey; it sits with dance/edm, at
+    // -8.7 there.
     Genre {
         name: "techno",
         target: -8.5,
         tolerance: 1.5,
     },
+    // the survey's house median is -9.1.
     Genre {
         name: "tech house / house",
         target: -9.0,
         tolerance: 1.5,
     },
+    // house value: melodic and progressive house are not in the survey, and
+    // sit about 1 lu under it.
     Genre {
         name: "melodic / progressive house",
         target: -10.0,
         tolerance: 1.5,
     },
+    // house value, another 0.5 lu down.
     Genre {
         name: "deep house / minimal",
         target: -10.5,
         tolerance: 1.5,
     },
+    // the survey's electronic median is -9.3 and dance/edm -8.7; -8.5 is the
+    // loud end of the two.
     Genre {
-        name: "edm / dance",
+        name: "electronic / dance",
         target: -8.5,
         tolerance: 1.5,
     },
+    // the survey's hip-hop / rap median is -9.7.
     Genre {
         name: "hip-hop / trap",
         target: -9.5,
         tolerance: 1.5,
     },
+    // the survey's pop median is -9.5.
     Genre {
         name: "pop",
         target: -9.5,
         tolerance: 1.5,
     },
+    // the survey's r&b / soul median is -9.6; house value 1 lu under it.
     Genre {
         name: "r&b / soul",
         target: -10.5,
         tolerance: 1.5,
     },
+    // the survey puts rock at -9.2 and indie at -9.6; house value between the
+    // two, on the quieter side.
     Genre {
         name: "rock / indie",
         target: -10.5,
         tolerance: 1.5,
     },
+    // the survey's metal median is -8.4; house value 0.5 lu down.
     Genre {
         name: "metal",
         target: -9.0,
         tolerance: 1.5,
     },
+    // the survey's country / folk median is -9.6; house value 2 lu down, as
+    // acoustic material is often left dynamic.
     Genre {
         name: "country / folk",
         target: -11.5,
         tolerance: 1.5,
     },
+    // the survey's singer-songwriter median is -10.6; house value 2 lu down.
     Genre {
         name: "acoustic / singer-songwriter",
         target: -12.5,
         tolerance: 1.5,
     },
+    // the survey's jazz median is -12.8.
     Genre {
         name: "jazz",
         target: -12.5,
         tolerance: 1.5,
     },
+    // house value: broadcast classical is -23 lufs (ebu r 128), which is not a
+    // master. published mastering ranges for orchestral work run -14 to -20,
+    // and -16 is the middle.
     Genre {
         name: "classical / orchestral",
         target: -16.0,
         tolerance: 2.0,
     },
+    // the survey's ambient median is -14.1.
     Genre {
         name: "ambient / downtempo",
         target: -14.0,
         tolerance: 2.0,
     },
+    // apple podcasts, audio requirements: "around -16 db lkfs, with a +/- 1 db
+    // tolerance".
     Genre {
         name: "podcast / voice",
         target: -16.0,

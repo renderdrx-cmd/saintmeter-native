@@ -11,7 +11,7 @@ use crate::audio::{self, Player, Track};
 use crate::loudness::{Analysis, Meter, Work};
 use crate::model::{GENRES, SERVICES, Verdict, service_text};
 use crate::report;
-use crate::settings::{self, Action, Binding, Settings, Shortcuts};
+use crate::settings::{self, Action, Binding, Settings, Shortcuts, WindowState};
 use crate::ui::theme::{self, Theme};
 use crate::update::{self, Answer, Release, Update};
 use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2};
@@ -224,6 +224,12 @@ pub struct App {
     live: Option<Analysis>,
     /// the track time the numbers were read at.
     live_at: f64,
+    /// the saved window was compared with the screen once, and put back when
+    /// its spot made no sense.
+    window_checked: bool,
+    /// the window moved or changed size, and when: the file is written once
+    /// the change stops.
+    window_moved: Option<Instant>,
 }
 
 impl App {
@@ -260,6 +266,8 @@ impl App {
             mail_failed: None,
             live: None,
             live_at: 0.0,
+            window_checked: false,
+            window_moved: None,
         };
         // a file of an earlier update, left next to this build.
         update::clean_up();
@@ -336,6 +344,92 @@ impl App {
             }
             Err(TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(200)),
         }
+    }
+
+    /// remember the size and the spot of the window, and put it back on the
+    /// screen when the saved spot makes no sense.
+    fn track_window(&mut self, ctx: &egui::Context) {
+        let (outer, inner, monitor) = ctx.input(|i| {
+            let view = i.viewport();
+            (view.outer_rect, view.inner_rect, view.monitor_size)
+        });
+        // once, as soon as the backend knows where the window is.
+        if !self.window_checked
+            && let (Some(outer), Some(monitor)) = (outer, monitor)
+        {
+            self.window_checked = true;
+            self.fit_window(ctx, outer, monitor);
+        }
+        // a box without a reported spot has nothing to remember.
+        let (Some(outer), Some(inner)) = (outer, inner) else {
+            return;
+        };
+        let state = WindowState {
+            x: outer.min.x.round() as i32,
+            y: outer.min.y.round() as i32,
+            w: inner.width().round() as i32,
+            h: inner.height().round() as i32,
+        };
+        if state.sensible() && self.settings.window != Some(state) {
+            self.settings.window = Some(state);
+            self.window_moved = Some(Instant::now());
+        }
+        if let Some(at) = self.window_moved {
+            if at.elapsed() >= Duration::from_secs(1) {
+                self.window_moved = None;
+                self.save_settings();
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(400));
+            }
+        }
+    }
+
+    /// a window that is bigger than the screen, or that sits a whole screen
+    /// away from it, goes back to the size and the middle it starts with.
+    ///
+    /// egui reports the size of the monitor the window is on, not where the
+    /// other monitors sit. the check therefore leaves a full screen of room on
+    /// every side, so a window on a second monitor is left alone, while a
+    /// number from a screen that is gone is caught.
+    fn fit_window(&mut self, ctx: &egui::Context, outer: Rect, monitor: Vec2) {
+        let width = outer.width();
+        let height = outer.height();
+        if width > monitor.x || height > monitor.y {
+            let size = Vec2::new(
+                (width.min(monitor.x * 0.95)).max(settings::MIN_W.min(monitor.x)),
+                (height.min(monitor.y * 0.95)).max(settings::MIN_H.min(monitor.y)),
+            );
+            let spot = Pos2::new(
+                outer.min.x.clamp(0.0, (monitor.x - size.x).max(0.0)),
+                outer.min.y.clamp(0.0, (monitor.y - size.y).max(0.0)),
+            );
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(spot));
+            return;
+        }
+        let lost = outer.min.x >= monitor.x * 2.0
+            || outer.min.y >= monitor.y * 2.0
+            || outer.max.x <= -monitor.x
+            || outer.max.y <= -monitor.y
+            || width < 120.0
+            || height < 80.0;
+        if lost {
+            self.centre_window(ctx, monitor);
+        }
+    }
+
+    /// the window goes to the size it opens at, in the middle of the screen.
+    fn centre_window(&mut self, ctx: &egui::Context, monitor: Vec2) {
+        let size = Vec2::new(
+            (settings::DEFAULT_W.min(monitor.x * 0.9)).max(settings::MIN_W.min(monitor.x)),
+            (settings::DEFAULT_H.min(monitor.y * 0.9)).max(settings::MIN_H.min(monitor.y)),
+        );
+        let spot = Pos2::new(
+            ((monitor.x - size.x) / 2.0).max(0.0),
+            ((monitor.y - size.y) / 2.0).max(0.0),
+        );
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(spot));
     }
 
     /// the settings file is written only while the app is still installed.
@@ -707,6 +801,12 @@ impl eframe::App for App {
         theme::c().bg.to_normalized_gamma_f32()
     }
 
+    /// the size and the spot of the window are written once more on the way
+    /// out, so a close right after a move keeps them.
+    fn on_exit(&mut self) {
+        self.save_settings();
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let c = theme::c();
         let full = ui.max_rect();
@@ -716,6 +816,7 @@ impl eframe::App for App {
         self.poll_pending(ui.ctx());
         self.poll_update(ui.ctx());
         self.tick_live(ui.ctx());
+        self.track_window(ui.ctx());
 
         // after an uninstall the window shows one line, then leaves.
         if let Some(at) = self.gone {
@@ -1588,11 +1689,24 @@ impl App {
                 let auto_on = [("off", !auto_update), ("on", auto_update)];
                 choose(ui, &p, area, left, 178.0, &auto_on, &mut picked_auto);
 
-                if row(ui, &p, area, left, 206.0, "report", c.text_dim) {
+                if row(ui, &p, area, left, 202.0, "report", c.text_dim) {
                     click = PanelClick::Report;
                 }
-                if row(ui, &p, area, left, 224.0, "feedback", c.text_dim) {
+                if row(ui, &p, area, left, 218.0, "feedback", c.text_dim) {
                     click = PanelClick::Feedback;
+                }
+                // the window comes back where it was left. this is the one
+                // line that puts it back in the middle.
+                if row(
+                    ui,
+                    &p,
+                    area,
+                    left,
+                    234.0,
+                    "reset window position",
+                    c.text_dim,
+                ) {
+                    click = PanelClick::ResetWindow;
                 }
 
                 // uninstall is quiet, and it asks first. cancel is the default:
@@ -1604,18 +1718,18 @@ impl App {
                     let cancel_x = yes_x - 16.0 - cancel_w;
                     let room = cancel_x - left - 14.0;
                     let question = theme::fit(&p, "remove settings?", 10.0, room);
-                    theme::text(&p, Pos2::new(left, y(245.0)), &question, 10.0, c.text_faint);
-                    if row(ui, &p, area, cancel_x, 244.0, "cancel", c.text) {
+                    theme::text(&p, Pos2::new(left, y(251.0)), &question, 10.0, c.text_faint);
+                    if row(ui, &p, area, cancel_x, 250.0, "cancel", c.text) {
                         click = PanelClick::Cancel;
                     }
-                    if row(ui, &p, area, yes_x, 244.0, "yes", c.text_muted) {
+                    if row(ui, &p, area, yes_x, 250.0, "yes", c.text_muted) {
                         click = PanelClick::Yes;
                     }
-                } else if row(ui, &p, area, left, 244.0, "uninstall", c.text_muted) {
+                } else if row(ui, &p, area, left, 250.0, "uninstall", c.text_muted) {
                     click = PanelClick::AskUninstall;
                 }
 
-                theme::text(&p, Pos2::new(left, y(268.0)), &version, 9.0, c.text_ghost);
+                theme::text(&p, Pos2::new(left, y(272.0)), &version, 9.0, c.text_ghost);
             });
 
         match click {
@@ -1637,6 +1751,17 @@ impl App {
             PanelClick::Feedback => {
                 let sent = report::mail("saintmeter feedback", "");
                 self.mail_failed = (!sent).then(Instant::now);
+            }
+            PanelClick::ResetWindow => {
+                // the saved spot goes, and the window goes to the middle of
+                // the screen it is on. the new spot is remembered from there.
+                self.settings.window = None;
+                self.save_settings();
+                let monitor = ui
+                    .ctx()
+                    .input(|i| i.viewport().monitor_size)
+                    .unwrap_or(Vec2::new(settings::DEFAULT_W, settings::DEFAULT_H));
+                self.centre_window(ui.ctx(), monitor);
             }
             PanelClick::AskUninstall => self.asking = true,
             PanelClick::Shortcuts => self.shortcuts_open = true,
@@ -1817,8 +1942,10 @@ impl App {
         let row_y = content.bottom() - BOTTOM_ROOM;
         let ref_line = row_y - 10.0;
         let note_y = ref_line - 20.0;
-        let rows_bottom = note_y - 10.0;
+        // the genre line takes one row under the streaming rows.
+        let rows_bottom = note_y - 26.0;
         let rows_top = rows_bottom - SERVICES.len() as f32 * ROW;
+        let genre_y = rows_bottom + 6.0;
         let tag_y = rows_top - 16.0;
         let stream_line = tag_y - 10.0;
         let chart = Rect::from_min_max(content.min, Pos2::new(content.right(), stream_line - 20.0));
@@ -1859,6 +1986,40 @@ impl App {
             };
             theme::right(painter, content.right(), y, &value, 12.0, color);
         }
+
+        // one compact line under the streaming rows, in the same shape: the
+        // genre the verdict is made against, its typical loudness, and where
+        // this track lands against it.
+        let genre = &GENRES[self.genre.min(GENRES.len() - 1)];
+        theme::tracked(
+            painter,
+            Pos2::new(content.left(), genre_y + 2.0),
+            "genre",
+            9.0,
+            c.text_faint,
+            theme::TRACK_LABEL,
+        );
+        theme::text(
+            painter,
+            Pos2::new(content.left() + 34.0, genre_y),
+            genre.name,
+            12.0,
+            c.text_muted,
+        );
+        let target = fmt_db(genre.target);
+        let (landing, color) = match integrated.is_finite() {
+            true => {
+                let verdict = Verdict::from_diff(integrated - genre.target, genre.tolerance);
+                let color = if verdict.is_warn() {
+                    c.warn
+                } else {
+                    c.text_soft
+                };
+                (format!("{target} lufs \u{00b7} {}", verdict.word()), color)
+            }
+            false => (format!("{target} lufs \u{00b7} \u{2013}"), c.text_faint),
+        };
+        theme::right(painter, content.right(), genre_y, &landing, 12.0, color);
 
         // what three of them do with a quiet track, in one gray line.
         theme::text(
@@ -2312,6 +2473,7 @@ enum PanelClick {
     Cancel,
     Yes,
     Shortcuts,
+    ResetWindow,
 }
 
 /// one row of choices: the current one in the bright color, the rest muted.
