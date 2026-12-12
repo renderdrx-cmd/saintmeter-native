@@ -170,6 +170,8 @@ pub struct Settings {
     pub genre: usize,
     pub theme: Theme,
     pub tooltips: bool,
+    /// download and install a newer build when there is one. on by default.
+    pub auto_update: bool,
     pub shortcuts: Shortcuts,
 }
 
@@ -179,6 +181,7 @@ impl Default for Settings {
             genre: DEFAULT_GENRE,
             theme: Theme::Dark,
             tooltips: false,
+            auto_update: true,
             shortcuts: Shortcuts::default(),
         }
     }
@@ -245,6 +248,11 @@ pub fn read(path: &Path) -> Settings {
                 }
             }
             "tooltips" => settings.tooltips = value == "on",
+            "auto update" => match value {
+                "on" => settings.auto_update = true,
+                "off" => settings.auto_update = false,
+                _ => {}
+            },
             _ => {}
         }
     }
@@ -279,11 +287,13 @@ pub fn write(path: &Path, settings: &Settings) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
     }
     let tooltips = if settings.tooltips { "on" } else { "off" };
+    let auto_update = if settings.auto_update { "on" } else { "off" };
     let mut text = format!(
-        "genre = {}\ntheme = {}\ntooltips = {}\n",
+        "genre = {}\ntheme = {}\ntooltips = {}\nauto update = {}\n",
         settings.genre,
         settings.theme.name(),
-        tooltips
+        tooltips,
+        auto_update
     );
     for action in Action::ALL {
         text.push_str(&format!(
@@ -320,7 +330,7 @@ mod tests {
         assert_eq!(read(&path), saved);
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
-            "genre = 13\ntheme = light\ntooltips = on\n\
+            "genre = 13\ntheme = light\ntooltips = on\nauto update = on\n\
              shortcut.open = command+O\n\
              shortcut.swap = S\n\
              shortcut.basic = 1\n\
@@ -381,6 +391,8 @@ mod tests {
         assert_eq!(settings.genre, 13);
         assert_eq!(settings.theme, Theme::Dark);
         assert!(!settings.tooltips);
+        // an old file has no line for it, and the default is on.
+        assert!(settings.auto_update);
         assert_eq!(settings.shortcuts, Shortcuts::default());
         std::fs::remove_dir_all(path.parent().unwrap()).ok();
     }
@@ -416,7 +428,7 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(
             &path,
-            "genre = loud\ntheme = neon\ntooltips = maybe\nshortcut.swap = NoSuchKey\n",
+            "genre = loud\ntheme = neon\ntooltips = maybe\nauto update = maybe\nshortcut.swap = NoSuchKey\n",
         )
         .unwrap();
         assert_eq!(read(&path), Settings::default());

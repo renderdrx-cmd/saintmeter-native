@@ -12,7 +12,7 @@ use crate::model::{GENRES, SERVICES, Verdict, service_text};
 use crate::report;
 use crate::settings::{self, Action, Binding, Settings, Shortcuts};
 use crate::ui::theme::{self, Theme};
-use crate::update::{self, Update};
+use crate::update::{self, Answer, Release, Update};
 use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2};
 
 /// the bar axis in the basic view, in lufs. every genre target and its band
@@ -38,11 +38,11 @@ const LIST_FONT: f32 = 11.0;
 
 /// the settings panel under the gear, and the thin lines between its groups.
 const PANEL_W: f32 = 250.0;
-const PANEL_H: f32 = 440.0;
+const PANEL_H: f32 = 464.0;
 const PANEL_PAD: f32 = 14.0;
 const RULE_1: f32 = 98.0;
 const RULE_2: f32 = 276.0;
-const RULE_3: f32 = 336.0;
+const RULE_3: f32 = 360.0;
 
 /// how long the app shows a line before it acts on it.
 const LEAVE_AFTER: Duration = Duration::from_secs(3);
@@ -126,7 +126,14 @@ pub struct App {
     dark: bool,
     /// the last answer of the update check, and its thread while it runs.
     update: Update,
-    update_rx: Option<Receiver<Update>>,
+    update_rx: Option<Receiver<Answer>>,
+    /// the thread that downloads and puts the new build in place. it only
+    /// speaks when the swap did not happen.
+    install_rx: Option<Receiver<()>>,
+    install_url: String,
+    /// the check was asked for by hand, so it installs even when auto update
+    /// is off.
+    manual: bool,
     /// the uninstall question is open.
     asking: bool,
     /// set once the settings and history are gone: the app shows one line and
@@ -165,41 +172,87 @@ impl App {
             dark,
             update: Update::Checking,
             update_rx: None,
+            install_rx: None,
+            install_url: String::new(),
+            manual: false,
             asking: false,
             gone: None,
             mail_failed: None,
             live: None,
             live_at: 0.0,
         };
-        // the meter never waits for this: it asks on its own thread.
-        app.start_update();
+        // a file of an earlier update, left next to this build.
+        update::clean_up();
+        // the meter never waits for this: it asks on its own thread, a moment
+        // after the window is up.
+        app.start_update(true);
         app
     }
 
     /// ask github once, on a thread, and keep the window drawing meanwhile.
-    fn start_update(&mut self) {
+    /// `wait` is for the check at start: the window goes up first.
+    fn start_update(&mut self, wait: bool) {
         self.update = Update::Checking;
         let (tx, rx) = channel();
         std::thread::spawn(move || {
+            if wait {
+                std::thread::sleep(Duration::from_secs(2));
+            }
             let _ = tx.send(update::check());
         });
         self.update_rx = Some(rx);
     }
 
+    /// download, check and put the new build in place. this process leaves
+    /// when it worked; the thread speaks only when it did not.
+    fn start_install(&mut self, release: Release) {
+        self.update = Update::Installing {
+            version: release.version.clone(),
+            url: release.page.clone(),
+        };
+        self.install_url = release.page.clone();
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            if update::install(&release).is_err() {
+                let _ = tx.send(());
+            }
+        });
+        self.install_rx = Some(rx);
+    }
+
     fn poll_update(&mut self, ctx: &egui::Context) {
-        let Some(rx) = self.update_rx.as_ref() else {
+        if let Some(rx) = self.update_rx.as_ref() {
+            match rx.try_recv() {
+                Ok(answer) => {
+                    self.update = answer.update;
+                    self.update_rx = None;
+                    // the button installs even when the setting is off.
+                    let wanted = self.manual || self.settings.auto_update;
+                    self.manual = false;
+                    if wanted && let Some(release) = answer.release {
+                        self.start_install(release);
+                    }
+                }
+                Err(TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(200)),
+                Err(TryRecvError::Disconnected) => {
+                    self.update = Update::Failed;
+                    self.update_rx = None;
+                }
+            }
+        }
+        let Some(rx) = self.install_rx.as_ref() else {
             return;
         };
         match rx.try_recv() {
-            Ok(result) => {
-                self.update = result;
-                self.update_rx = None;
+            // only bad news comes back: on a good run the new build starts and
+            // this process is gone.
+            Ok(()) | Err(TryRecvError::Disconnected) => {
+                self.update = Update::Stopped {
+                    url: self.install_url.clone(),
+                };
+                self.install_rx = None;
             }
             Err(TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(200)),
-            Err(TryRecvError::Disconnected) => {
-                self.update = Update::Failed;
-                self.update_rx = None;
-            }
         }
     }
 
@@ -958,6 +1011,7 @@ impl App {
         );
         let current = self.settings.theme;
         let tips = self.settings.tooltips;
+        let auto_update = self.settings.auto_update;
         let asking = self.asking;
         let capturing = self.capturing;
         let keys: Vec<(&str, String)> = Action::ALL
@@ -982,6 +1036,7 @@ impl App {
         );
         let mut picked_theme = None;
         let mut picked_tips = None;
+        let mut picked_auto = None;
         let mut picked_key = None;
         let mut click = PanelClick::None;
         egui::Area::new(egui::Id::unique("settings panel"))
@@ -1092,18 +1147,18 @@ impl App {
                     click = PanelClick::Check;
                 }
                 // the answer, small, under that row.
-                theme::text(&p, Pos2::new(left, y(312.0)), &line, 10.0, c.text_faint);
+                theme::text(&p, Pos2::new(left, y(310.0)), &line, 10.0, c.text_faint);
                 if let Some(url) = &release {
                     let w = theme::text_width(&p, "open", 10.0);
                     let hit = Rect::from_min_size(
-                        Pos2::new(right - w - 3.0, y(308.0)),
+                        Pos2::new(right - w - 3.0, y(306.0)),
                         Vec2::new(w + 6.0, 18.0),
                     );
                     let resp = ui.interact(hit, ui.scope_id().with("open release"), Sense::click());
                     let color = if resp.hovered() { c.text } else { c.text_dim };
-                    theme::text(&p, Pos2::new(right - w, y(312.0)), "open", 10.0, color);
+                    theme::text(&p, Pos2::new(right - w, y(310.0)), "open", 10.0, color);
                     p.line_segment(
-                        [Pos2::new(right - w, y(322.0)), Pos2::new(right, y(322.0))],
+                        [Pos2::new(right - w, y(320.0)), Pos2::new(right, y(320.0))],
                         Stroke::new(1.0, c.line_input),
                     );
                     if resp.hovered() {
@@ -1114,10 +1169,22 @@ impl App {
                     }
                 }
 
-                if row(ui, &p, area, left, 348.0, "report", c.text_dim) {
+                // auto update: the quiet switch for the install above.
+                theme::tracked(
+                    &p,
+                    Pos2::new(left, y(326.0)),
+                    "auto update",
+                    9.0,
+                    c.text_faint,
+                    theme::TRACK_LABEL,
+                );
+                let auto_on = [("off", !auto_update), ("on", auto_update)];
+                choose(ui, &p, area, left, 342.0, &auto_on, &mut picked_auto);
+
+                if row(ui, &p, area, left, 372.0, "report", c.text_dim) {
                     click = PanelClick::Report;
                 }
-                if row(ui, &p, area, left, 368.0, "feedback", c.text_dim) {
+                if row(ui, &p, area, left, 392.0, "feedback", c.text_dim) {
                     click = PanelClick::Feedback;
                 }
 
@@ -1130,22 +1197,25 @@ impl App {
                     let cancel_x = yes_x - 16.0 - cancel_w;
                     let room = cancel_x - left - 14.0;
                     let question = theme::fit(&p, "remove settings and history?", 10.0, room);
-                    theme::text(&p, Pos2::new(left, y(393.0)), &question, 10.0, c.text_faint);
-                    if row(ui, &p, area, cancel_x, 392.0, "cancel", c.text) {
+                    theme::text(&p, Pos2::new(left, y(417.0)), &question, 10.0, c.text_faint);
+                    if row(ui, &p, area, cancel_x, 416.0, "cancel", c.text) {
                         click = PanelClick::Cancel;
                     }
-                    if row(ui, &p, area, yes_x, 392.0, "yes", c.text_muted) {
+                    if row(ui, &p, area, yes_x, 416.0, "yes", c.text_muted) {
                         click = PanelClick::Yes;
                     }
-                } else if row(ui, &p, area, left, 392.0, "uninstall", c.text_muted) {
+                } else if row(ui, &p, area, left, 416.0, "uninstall", c.text_muted) {
                     click = PanelClick::AskUninstall;
                 }
 
-                theme::text(&p, Pos2::new(left, y(418.0)), &version, 9.0, c.text_ghost);
+                theme::text(&p, Pos2::new(left, y(442.0)), &version, 9.0, c.text_ghost);
             });
 
         match click {
-            PanelClick::Check => self.start_update(),
+            PanelClick::Check => {
+                self.manual = true;
+                self.start_update(false);
+            }
             PanelClick::Open(url) => {
                 report::open_url(&url);
             }
@@ -1184,6 +1254,10 @@ impl App {
         if let Some(i) = picked_tips {
             self.settings.tooltips = i == 1;
             theme::set_tooltips(self.settings.tooltips);
+            self.save_settings();
+        }
+        if let Some(i) = picked_auto {
+            self.settings.auto_update = i == 1;
             self.save_settings();
         }
         if let Some(action) = picked_key {
