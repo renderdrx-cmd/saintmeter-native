@@ -1,5 +1,8 @@
-// the report and feedback mail, and the one place that hands a link to the os.
-// no dependency: the shell knows the browser and the mail app.
+// the report and feedback mail, the saved text file, and the one place that
+// hands a link to the os. no dependency: the shell knows the browser and the
+// mail app.
+
+use crate::model::{SERVICES, Verdict, service_change};
 
 /// where reports and feedback go.
 pub const MAIL: &str = "renderdrx@gmail.com";
@@ -61,6 +64,100 @@ pub fn open_url(url: &str) -> bool {
             .map(|status| status.success())
             .unwrap_or(false)
     }
+}
+
+/// what the saved text needs: the numbers on screen, and nothing of the audio.
+pub struct Saved<'a> {
+    pub name: &'a str,
+    pub genre: &'a str,
+    pub target: f64,
+    pub tolerance: f64,
+    pub verdict: Verdict,
+    pub integrated: f64,
+    pub true_peak: f64,
+    pub lra: f64,
+    pub reference: Option<Reference<'a>>,
+}
+
+/// the reference track, when one is loaded.
+pub struct Reference<'a> {
+    pub name: &'a str,
+    pub integrated: f64,
+    pub true_peak: f64,
+    pub lra: f64,
+}
+
+/// the saved text: plain lines of a name and a value, the same numbers the app
+/// shows. no audio, no csv, nothing a machine has to read.
+pub fn document(saved: &Saved) -> String {
+    let mut out = format!("saintmeter {}\n\n", env!("CARGO_PKG_VERSION"));
+    out.push_str(&format!("file: {}\n", saved.name));
+    out.push_str(&format!("date: {}\n", crate::history::today()));
+    out.push_str(&format!("genre: {}\n", saved.genre));
+    out.push_str(&format!(
+        "target: {} lufs, plus or minus {}\n",
+        db(saved.target),
+        db(saved.tolerance)
+    ));
+    out.push_str(&format!("verdict: {}\n\n", saved.verdict));
+    out.push_str(&format!("integrated: {} lufs\n", db(saved.integrated)));
+    out.push_str(&format!("true peak: {} dbtp\n", db(saved.true_peak)));
+    out.push_str(&format!("lra: {} lu\n", db(saved.lra)));
+
+    if let Some(reference) = &saved.reference {
+        out.push_str(&format!("\nreference\nfile: {}\n", reference.name));
+        out.push_str(&format!(
+            "integrated: {} lufs ({})\n",
+            db(reference.integrated),
+            signed(saved.integrated - reference.integrated)
+        ));
+        out.push_str(&format!(
+            "true peak: {} dbtp ({})\n",
+            db(reference.true_peak),
+            signed(saved.true_peak - reference.true_peak)
+        ));
+        out.push_str(&format!(
+            "lra: {} lu ({})\n",
+            db(reference.lra),
+            signed(saved.lra - reference.lra)
+        ));
+    }
+
+    out.push_str("\nstreaming\n");
+    for service in SERVICES {
+        let change = service_change(service, saved.integrated);
+        // where the track lands on that service, and its peak after the move.
+        let lands = saved.integrated + change;
+        let peak = saved.true_peak + change;
+        out.push_str(&format!(
+            "{}: {} lufs, clips: {}\n",
+            service.name,
+            db(lands),
+            yes_no(peak > 0.0)
+        ));
+    }
+    out
+}
+
+/// one decimal, or an en dash when there is nothing to show.
+fn db(value: f64) -> String {
+    if value.is_finite() {
+        format!("{value:.1}")
+    } else {
+        "\u{2013}".to_string()
+    }
+}
+
+fn signed(value: f64) -> String {
+    if value.is_finite() {
+        format!("{value:+.1}")
+    } else {
+        "\u{2013}".to_string()
+    }
+}
+
+fn yes_no(flag: bool) -> &'static str {
+    if flag { "yes" } else { "no" }
 }
 
 /// the report body: room for what happened, then the technical part. no lufs,
@@ -195,6 +292,97 @@ mod tests {
         assert!(!text.to_lowercase().contains("lufs"));
         assert!(!text.to_lowercase().contains("genre"));
         assert!(!text.to_lowercase().contains("/music"));
+    }
+
+    #[test]
+    fn the_saved_text_has_the_numbers_and_nothing_of_the_audio() {
+        let saved = Saved {
+            name: "mix.wav",
+            genre: "techno",
+            target: -8.5,
+            tolerance: 1.5,
+            verdict: Verdict::from_diff(0.3, 1.5),
+            integrated: -8.2,
+            true_peak: -0.4,
+            lra: 5.4,
+            reference: Some(Reference {
+                name: "ref.wav",
+                integrated: -14.0,
+                true_peak: -1.0,
+                lra: 6.0,
+            }),
+        };
+        let text = document(&saved);
+        assert!(text.starts_with(&format!("saintmeter {}\n\n", env!("CARGO_PKG_VERSION"))));
+        for line in [
+            "file: mix.wav",
+            "genre: techno",
+            "target: -8.5 lufs, plus or minus 1.5",
+            "verdict: ok",
+            "integrated: -8.2 lufs",
+            "true peak: -0.4 dbtp",
+            "lra: 5.4 lu",
+            "reference",
+            "file: ref.wav",
+            "integrated: -14.0 lufs (+5.8)",
+            "true peak: -1.0 dbtp (+0.6)",
+            "lra: 6.0 lu (-0.6)",
+            "streaming",
+            // spotify turns this one down: -8.2 to -14 is -5.8
+            "spotify: -14.0 lufs, clips: no",
+            // apple music: -16, peak -6.2
+            "apple music: -16.0 lufs, clips: no",
+            // youtube only turns down, and this track is already louder
+            "youtube: -14.0 lufs, clips: no",
+            "deezer: -15.0 lufs, clips: no",
+        ] {
+            assert!(
+                text.lines().any(|l| l == line),
+                "missing {line:?} in\n{text}"
+            );
+        }
+        // one line per value, no commas between fields, no csv.
+        assert!(!text.contains('"'));
+        assert!(!text.contains('{'));
+        assert!(text.ends_with('\n'));
+    }
+
+    #[test]
+    fn the_saved_text_works_without_a_reference() {
+        let saved = Saved {
+            name: "a.flac",
+            genre: "jazz",
+            target: -12.5,
+            tolerance: 1.5,
+            verdict: Verdict::from_diff(-4.0, 1.5),
+            integrated: -16.5,
+            true_peak: -0.2,
+            lra: 9.0,
+            reference: None,
+        };
+        let text = document(&saved);
+        assert!(!text.contains("reference"));
+        assert!(text.contains("verdict: too quiet"));
+        // spotify turns a quiet track up: -15.5 to -14, peak 1.3 above 0
+        assert!(text.contains("spotify: -14.0 lufs, clips: yes"));
+    }
+
+    #[test]
+    fn a_missing_number_is_a_dash_not_zero() {
+        let saved = Saved {
+            name: "none.wav",
+            genre: "pop",
+            target: -9.5,
+            tolerance: 1.5,
+            verdict: Verdict::from_diff(f64::NEG_INFINITY, 1.5),
+            integrated: f64::NEG_INFINITY,
+            true_peak: f64::NEG_INFINITY,
+            lra: f64::NEG_INFINITY,
+            reference: None,
+        };
+        let text = document(&saved);
+        assert!(text.contains("integrated: \u{2013} lufs"));
+        assert!(text.contains("spotify: \u{2013} lufs, clips: no"));
     }
 
     #[test]

@@ -38,11 +38,15 @@ const LIST_FONT: f32 = 11.0;
 
 /// the settings panel under the gear, and the thin lines between its groups.
 const PANEL_W: f32 = 250.0;
-const PANEL_H: f32 = 464.0;
+const PANEL_H: f32 = 458.0;
 const PANEL_PAD: f32 = 14.0;
-const RULE_1: f32 = 98.0;
-const RULE_2: f32 = 276.0;
-const RULE_3: f32 = 360.0;
+const RULE_1: f32 = 84.0;
+const RULE_2: f32 = 292.0;
+const RULE_3: f32 = 366.0;
+
+/// the small menu under the name in the top left.
+const MENU_W: f32 = 132.0;
+const MENU_H: f32 = 106.0;
 
 /// how long the app shows a line before it acts on it.
 const LEAVE_AFTER: Duration = Duration::from_secs(3);
@@ -118,6 +122,8 @@ pub struct App {
     /// what the app keeps between starts: genre, theme, tooltips.
     settings: Settings,
     settings_open: bool,
+    /// the menu under the name in the top left is open.
+    menu_open: bool,
     /// the action whose row waits for a key press.
     capturing: Option<Action>,
     /// the last readings, newest first.
@@ -167,6 +173,7 @@ impl App {
             genre_open: false,
             settings,
             settings_open: false,
+            menu_open: false,
             capturing: None,
             history: history::load(),
             dark,
@@ -339,6 +346,57 @@ impl App {
                 let dark = dark_for(ctx, theme);
                 self.apply_theme(ctx, theme, dark);
             }
+            Action::Save => self.save(),
+            Action::Clear => self.clear(),
+            Action::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+        }
+    }
+
+    /// forget the loaded track and go back to the empty window.
+    fn clear(&mut self) {
+        self.main.clear();
+        self.player.clear();
+        self.live = None;
+        self.live_at = 0.0;
+    }
+
+    /// write what the meter shows for this track to a plain text file.
+    fn save(&self) {
+        let (Some(track), Some(measure)) = (self.main.track.as_ref(), self.main.measure.as_ref())
+        else {
+            return;
+        };
+        let analysis = measure.full;
+        let genre = &GENRES[self.genre.min(GENRES.len() - 1)];
+        let reference = self
+            .reference
+            .track
+            .as_ref()
+            .zip(self.reference.measure.as_ref())
+            .map(|(track, measure)| report::Reference {
+                name: &track.name,
+                integrated: measure.full.integrated,
+                true_peak: measure.full.true_peak,
+                lra: measure.full.lra,
+            });
+        let text = report::document(&report::Saved {
+            name: &track.name,
+            genre: genre.name,
+            target: genre.target,
+            tolerance: genre.tolerance,
+            verdict: Verdict::from_diff(analysis.integrated - genre.target, genre.tolerance),
+            integrated: analysis.integrated,
+            true_peak: analysis.true_peak,
+            lra: analysis.lra,
+            reference,
+        });
+        let suggested = format!("{}.txt", stem(&track.name));
+        let picked = rfd::FileDialog::new()
+            .add_filter("text", &["txt"])
+            .set_file_name(suggested)
+            .save_file();
+        if let Some(path) = picked {
+            let _ = std::fs::write(path, text);
         }
     }
 
@@ -508,7 +566,9 @@ impl eframe::App for App {
                 self.player.toggle();
             }
             for action in Action::ALL {
-                if binding_pressed(ui.ctx(), self.settings.shortcuts.get(action)) {
+                if let Some(binding) = self.settings.shortcuts.get(action)
+                    && binding_pressed(ui.ctx(), binding)
+                {
                     self.run(action, ui.ctx());
                 }
             }
@@ -546,6 +606,9 @@ impl eframe::App for App {
 
         self.footer(ui, &painter, inner, footer_top);
 
+        if self.menu_open {
+            self.menu(ui, inner);
+        }
         if self.settings_open {
             self.settings_panel(ui, full);
         }
@@ -603,7 +666,7 @@ impl App {
                 tint,
             );
         }
-        let key = key_text(self.settings.shortcuts.get(Action::Settings));
+        let key = key_label(self.settings.shortcuts.get(Action::Settings));
         theme::tip(resp, "settings", Some(&key));
     }
 
@@ -619,6 +682,7 @@ impl App {
             c.text_ghost,
             1.0,
         );
+        // the name in the top left opens the small menu under itself.
         let brand_y = inner.top() + 12.0;
         theme::tracked(
             painter,
@@ -628,6 +692,17 @@ impl App {
             c.text_brand,
             theme::TRACK_BRAND,
         );
+        let brand = ui.interact(
+            brand_hit(inner),
+            ui.scope_id().with("brand"),
+            Sense::click(),
+        );
+        if brand.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if brand.clicked() {
+            self.menu_open = !self.menu_open;
+        }
 
         // right side keeps clear of the gear in the top right corner.
         let right = inner.right() - 34.0;
@@ -684,8 +759,8 @@ impl App {
         if resp.clicked() {
             self.pick(Slot::Main);
         }
-        let key = key_text(self.settings.shortcuts.get(Action::OpenFile));
-        theme::tip(resp, "open file", Some(&key));
+        let key = self.settings.shortcuts.get(Action::OpenFile).map(key_text);
+        theme::tip(resp, "open file", key.as_deref());
     }
 
     fn tabs(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, inner: Rect, y: f32) {
@@ -727,8 +802,8 @@ impl App {
                 Tab::Basic => ("basic view", Action::Basic),
                 Tab::Advanced => ("advanced view", Action::Advanced),
             };
-            let key = key_text(self.settings.shortcuts.get(action));
-            theme::tip(resp, tip, Some(&key));
+            let key = self.settings.shortcuts.get(action).map(key_text);
+            theme::tip(resp, tip, key.as_deref());
             x += w + 18.0;
         }
     }
@@ -1000,6 +1075,74 @@ impl App {
         }
     }
 
+    /// the small menu under the name: open, save, clear, then quit. save and
+    /// clear are quiet until a track is loaded.
+    fn menu(&mut self, ui: &mut egui::Ui, inner: Rect) {
+        let c = theme::c();
+        let rect = Rect::from_min_size(
+            Pos2::new(inner.left() - 4.0, inner.top() + 34.0),
+            Vec2::new(MENU_W, MENU_H),
+        );
+        let ready = self.main.track.is_some();
+        let mut click = MenuClick::None;
+        egui::Area::new(egui::Id::unique("menu"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(rect.min)
+            .show(ui.ctx(), |ui| {
+                let (area, _) = ui.allocate_exact_size(rect.size(), Sense::hover());
+                let p = ui.painter().clone();
+                p.rect_filled(area, egui::CornerRadius::ZERO, c.bg_bar);
+                let border = Stroke::new(1.0, c.line_input);
+                p.line_segment([area.left_top(), area.right_top()], border);
+                p.line_segment([area.right_top(), area.right_bottom()], border);
+                p.line_segment([area.right_bottom(), area.left_bottom()], border);
+                p.line_segment([area.left_bottom(), area.left_top()], border);
+                let left = area.left() + PANEL_PAD;
+                let right = area.right() - PANEL_PAD;
+                if menu_row(ui, &p, area, left, 12.0, "open", true) {
+                    click = MenuClick::Open;
+                }
+                if menu_row(ui, &p, area, left, 32.0, "save", ready) {
+                    click = MenuClick::Save;
+                }
+                if menu_row(ui, &p, area, left, 52.0, "clear", ready) {
+                    click = MenuClick::Clear;
+                }
+                p.line_segment(
+                    [
+                        Pos2::new(left, area.top() + 70.0),
+                        Pos2::new(right, area.top() + 70.0),
+                    ],
+                    Stroke::new(1.0, c.line_soft),
+                );
+                if menu_row(ui, &p, area, left, 80.0, "quit", true) {
+                    click = MenuClick::Quit;
+                }
+            });
+        let ran = click != MenuClick::None;
+        match click {
+            MenuClick::Open => self.pick(Slot::Main),
+            MenuClick::Save => self.save(),
+            MenuClick::Clear => self.clear(),
+            MenuClick::Quit => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+            MenuClick::None => {}
+        }
+        if ran {
+            self.menu_open = false;
+        }
+        // a click anywhere else, or escape, closes it.
+        let away = ui.ctx().input(|i| i.pointer.any_click());
+        let inside = ui
+            .ctx()
+            .input(|i| i.pointer.interact_pos())
+            .map(|p| rect.contains(p) || brand_hit(inner).contains(p))
+            .unwrap_or(false);
+        let escape = ui.ctx().input(|i| i.key_pressed(egui::Key::Escape));
+        if escape || (away && !inside) {
+            self.menu_open = false;
+        }
+    }
+
     /// the settings, as a small panel under the gear: theme, tooltips, the
     /// update row, report and feedback, then uninstall.
     fn settings_panel(&mut self, ui: &mut egui::Ui, full: Rect) {
@@ -1019,7 +1162,7 @@ impl App {
             .map(|action| {
                 (
                     action.label(),
-                    key_text(self.settings.shortcuts.get(*action)),
+                    key_label(self.settings.shortcuts.get(*action)),
                 )
             })
             .collect();
@@ -1062,7 +1205,7 @@ impl App {
                 }
 
                 // theme and tooltips: one small label and its choices.
-                for (label, dy) in [("theme", 14.0), ("tooltips", 58.0)] {
+                for (label, dy) in [("theme", 10.0), ("tooltips", 48.0)] {
                     theme::tracked(
                         &p,
                         Pos2::new(left, y(dy)),
@@ -1075,16 +1218,16 @@ impl App {
                 let themes = [Theme::Dark, Theme::Light, Theme::System];
                 let names: Vec<(&str, bool)> =
                     themes.iter().map(|t| (t.name(), *t == current)).collect();
-                choose(ui, &p, area, left, 30.0, &names, &mut picked_theme);
+                choose(ui, &p, area, left, 26.0, &names, &mut picked_theme);
                 let tips_on = [("off", !tips), ("on", tips)];
-                choose(ui, &p, area, left, 74.0, &tips_on, &mut picked_tips);
+                choose(ui, &p, area, left, 64.0, &tips_on, &mut picked_tips);
 
                 // shortcuts: play first, on space and not for sale, then one
                 // row per action. the key on the right waits for a click, then
                 // for the next key.
                 theme::tracked(
                     &p,
-                    Pos2::new(left, y(110.0)),
+                    Pos2::new(left, y(94.0)),
                     "shortcuts",
                     9.0,
                     c.text_faint,
@@ -1092,7 +1235,7 @@ impl App {
                 );
                 theme::text(
                     &p,
-                    Pos2::new(left, y(124.0)),
+                    Pos2::new(left, y(106.0)),
                     "play / stop",
                     11.0,
                     c.text_muted,
@@ -1100,21 +1243,21 @@ impl App {
                 let space_w = theme::text_width(&p, "space", 11.0);
                 theme::text(
                     &p,
-                    Pos2::new(right - space_w, y(124.0)),
+                    Pos2::new(right - space_w, y(106.0)),
                     "space",
                     11.0,
                     c.text_faint,
                 );
                 for (i, (label, key)) in keys.iter().enumerate() {
-                    let dy = 144.0 + i as f32 * 20.0;
+                    let dy = 124.0 + i as f32 * 17.0;
                     let action = Action::ALL[i];
                     let waiting = capturing == Some(action);
                     let text = if waiting { "press a key" } else { key.as_str() };
                     theme::text(&p, Pos2::new(left, y(dy)), label, 11.0, c.text_muted);
                     let w = theme::text_width(&p, text, 11.0);
                     let hit = Rect::from_min_size(
-                        Pos2::new(right - w - 8.0, y(dy) - 4.0),
-                        Vec2::new(w + 11.0, 19.0),
+                        Pos2::new(right - w - 8.0, y(dy) - 2.0),
+                        Vec2::new(w + 11.0, 17.0),
                     );
                     let resp = ui.interact(hit, ui.scope_id().with(("key", i)), Sense::click());
                     let color = if waiting || resp.hovered() {
@@ -1133,32 +1276,32 @@ impl App {
                 if capturing.is_some() {
                     theme::text(
                         &p,
-                        Pos2::new(left, y(260.0)),
+                        Pos2::new(left, y(278.0)),
                         "escape cancels",
                         10.0,
                         c.text_ghost,
                     );
-                } else if row(ui, &p, area, left, 260.0, "reset shortcuts", c.text_muted) {
+                } else if row(ui, &p, area, left, 278.0, "reset shortcuts", c.text_muted) {
                     click = PanelClick::ResetShortcuts;
                 }
 
                 // the rows that act, one per line.
-                if row(ui, &p, area, left, 290.0, "check for updates", c.text_dim) {
+                if row(ui, &p, area, left, 304.0, "check for updates", c.text_dim) {
                     click = PanelClick::Check;
                 }
                 // the answer, small, under that row.
-                theme::text(&p, Pos2::new(left, y(310.0)), &line, 10.0, c.text_faint);
+                theme::text(&p, Pos2::new(left, y(322.0)), &line, 10.0, c.text_faint);
                 if let Some(url) = &release {
                     let w = theme::text_width(&p, "open", 10.0);
                     let hit = Rect::from_min_size(
-                        Pos2::new(right - w - 3.0, y(306.0)),
+                        Pos2::new(right - w - 3.0, y(318.0)),
                         Vec2::new(w + 6.0, 18.0),
                     );
                     let resp = ui.interact(hit, ui.scope_id().with("open release"), Sense::click());
                     let color = if resp.hovered() { c.text } else { c.text_dim };
-                    theme::text(&p, Pos2::new(right - w, y(310.0)), "open", 10.0, color);
+                    theme::text(&p, Pos2::new(right - w, y(322.0)), "open", 10.0, color);
                     p.line_segment(
-                        [Pos2::new(right - w, y(320.0)), Pos2::new(right, y(320.0))],
+                        [Pos2::new(right - w, y(332.0)), Pos2::new(right, y(332.0))],
                         Stroke::new(1.0, c.line_input),
                     );
                     if resp.hovered() {
@@ -1172,19 +1315,19 @@ impl App {
                 // auto update: the quiet switch for the install above.
                 theme::tracked(
                     &p,
-                    Pos2::new(left, y(326.0)),
+                    Pos2::new(left, y(336.0)),
                     "auto update",
                     9.0,
                     c.text_faint,
                     theme::TRACK_LABEL,
                 );
                 let auto_on = [("off", !auto_update), ("on", auto_update)];
-                choose(ui, &p, area, left, 342.0, &auto_on, &mut picked_auto);
+                choose(ui, &p, area, left, 352.0, &auto_on, &mut picked_auto);
 
-                if row(ui, &p, area, left, 372.0, "report", c.text_dim) {
+                if row(ui, &p, area, left, 376.0, "report", c.text_dim) {
                     click = PanelClick::Report;
                 }
-                if row(ui, &p, area, left, 392.0, "feedback", c.text_dim) {
+                if row(ui, &p, area, left, 394.0, "feedback", c.text_dim) {
                     click = PanelClick::Feedback;
                 }
 
@@ -1197,14 +1340,14 @@ impl App {
                     let cancel_x = yes_x - 16.0 - cancel_w;
                     let room = cancel_x - left - 14.0;
                     let question = theme::fit(&p, "remove settings and history?", 10.0, room);
-                    theme::text(&p, Pos2::new(left, y(417.0)), &question, 10.0, c.text_faint);
-                    if row(ui, &p, area, cancel_x, 416.0, "cancel", c.text) {
+                    theme::text(&p, Pos2::new(left, y(419.0)), &question, 10.0, c.text_faint);
+                    if row(ui, &p, area, cancel_x, 418.0, "cancel", c.text) {
                         click = PanelClick::Cancel;
                     }
-                    if row(ui, &p, area, yes_x, 416.0, "yes", c.text_muted) {
+                    if row(ui, &p, area, yes_x, 418.0, "yes", c.text_muted) {
                         click = PanelClick::Yes;
                     }
-                } else if row(ui, &p, area, left, 416.0, "uninstall", c.text_muted) {
+                } else if row(ui, &p, area, left, 418.0, "uninstall", c.text_muted) {
                     click = PanelClick::AskUninstall;
                 }
 
@@ -1741,6 +1884,64 @@ impl App {
 }
 
 /// one decimal, or an en dash when there is nothing to show.
+/// the name in the top left, and the click that opens the menu under it.
+fn brand_hit(inner: Rect) -> Rect {
+    Rect::from_min_size(
+        Pos2::new(inner.left() - 4.0, inner.top() + 8.0),
+        Vec2::new(78.0, 22.0),
+    )
+}
+
+/// one line of the menu. false when the line is quiet, or on a click that
+/// missed it.
+fn menu_row(
+    ui: &mut egui::Ui,
+    p: &egui::Painter,
+    area: Rect,
+    x: f32,
+    y: f32,
+    label: &str,
+    on: bool,
+) -> bool {
+    let c = theme::c();
+    let w = theme::text_width(p, label, 11.0);
+    let hit = Rect::from_min_size(
+        Pos2::new(x - 4.0, area.top() + y - 4.0),
+        Vec2::new(w + 8.0, 20.0),
+    );
+    let resp = ui.interact(hit, ui.scope_id().with(("menu", label)), Sense::click());
+    let color = if !on {
+        c.text_ghost
+    } else if resp.hovered() {
+        c.text
+    } else {
+        c.text_muted
+    };
+    theme::text(p, Pos2::new(x, area.top() + y), label, 11.0, color);
+    if on && resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    on && resp.clicked()
+}
+
+/// the file name without its extension, for the suggested name of a save.
+fn stem(name: &str) -> &str {
+    match name.rsplit_once('.') {
+        Some((base, ext)) if !base.is_empty() && !ext.is_empty() => base,
+        _ => name,
+    }
+}
+
+/// one thing the menu can ask for.
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum MenuClick {
+    None,
+    Open,
+    Save,
+    Clear,
+    Quit,
+}
+
 /// one thing the settings panel can ask for.
 enum PanelClick {
     None,
@@ -1845,6 +2046,13 @@ fn binding_pressed(ctx: &egui::Context, binding: Binding) -> bool {
                 if *key == binding.key && modifiers.command == binding.command)
         })
     })
+}
+
+/// the key as the list shows it, or a dash when the action has none.
+fn key_label(binding: Option<Binding>) -> String {
+    binding
+        .map(key_text)
+        .unwrap_or_else(|| "\u{2013}".to_string())
 }
 
 /// the binding as the list and the tips show it: ctrl+o, o, down.

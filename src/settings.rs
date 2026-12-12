@@ -19,18 +19,24 @@ pub enum Action {
     Advanced,
     Settings,
     Theme,
+    Save,
+    Clear,
+    Quit,
 }
 
 impl Action {
     /// every action the user can give a key to, in the order the list shows
     /// them.
-    pub const ALL: [Action; 6] = [
+    pub const ALL: [Action; 9] = [
         Action::OpenFile,
         Action::Swap,
         Action::Basic,
         Action::Advanced,
         Action::Settings,
         Action::Theme,
+        Action::Save,
+        Action::Clear,
+        Action::Quit,
     ];
 
     /// the name in the shortcuts list.
@@ -42,6 +48,9 @@ impl Action {
             Action::Advanced => "advanced view",
             Action::Settings => "settings",
             Action::Theme => "theme",
+            Action::Save => "save",
+            Action::Clear => "clear track",
+            Action::Quit => "quit",
         }
     }
 
@@ -54,6 +63,9 @@ impl Action {
             Action::Advanced => "advanced",
             Action::Settings => "settings",
             Action::Theme => "theme",
+            Action::Save => "save",
+            Action::Clear => "clear",
+            Action::Quit => "quit",
         }
     }
 
@@ -61,15 +73,18 @@ impl Action {
         Action::ALL.into_iter().find(|a| a.id() == id)
     }
 
-    fn default_binding(self) -> Binding {
-        match self {
+    /// the key an action starts with. the three at the end of the list start
+    /// without one, and the user can give them one.
+    fn default_binding(self) -> Option<Binding> {
+        Some(match self {
             Action::OpenFile => Binding::with_command(Key::O),
             Action::Swap => Binding::new(Key::S),
             Action::Basic => Binding::new(Key::Num1),
             Action::Advanced => Binding::new(Key::Num2),
             Action::Settings => Binding::with_command(Key::Comma),
             Action::Theme => Binding::new(Key::T),
-        }
+            Action::Save | Action::Clear | Action::Quit => return None,
+        })
     }
 
     fn index(self) -> usize {
@@ -122,10 +137,10 @@ impl Binding {
     }
 }
 
-/// one key per action. every action always has a key, so a row is never empty.
+/// one key per action, or none for the ones the user has not given one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Shortcuts {
-    bindings: [Binding; 6],
+    bindings: [Option<Binding>; 9],
 }
 
 impl Default for Shortcuts {
@@ -137,11 +152,11 @@ impl Default for Shortcuts {
 }
 
 impl Shortcuts {
-    pub fn get(&self, action: Action) -> Binding {
+    pub fn get(&self, action: Action) -> Option<Binding> {
         self.bindings[action.index()]
     }
 
-    fn set(&mut self, action: Action, binding: Binding) {
+    fn set(&mut self, action: Action, binding: Option<Binding>) {
         self.bindings[action.index()] = binding;
     }
 
@@ -154,12 +169,12 @@ impl Shortcuts {
         }
         let holder = Action::ALL
             .into_iter()
-            .find(|other| *other != action && self.get(*other) == binding);
+            .find(|other| *other != action && self.get(*other) == Some(binding));
         if let Some(holder) = holder {
             let old = self.get(action);
             self.set(holder, old);
         }
-        self.set(action, binding);
+        self.set(action, Some(binding));
         true
     }
 }
@@ -231,8 +246,13 @@ pub fn read(path: &Path) -> Settings {
         let key = key.trim();
         let value = value.trim();
         if let Some(id) = key.strip_prefix("shortcut.") {
-            if let (Some(action), Some(binding)) = (Action::from_id(id), Binding::parse(value)) {
-                settings.shortcuts.set(action, binding);
+            if let Some(action) = Action::from_id(id) {
+                // an empty value is a key the user has not given out.
+                if value.is_empty() {
+                    settings.shortcuts.set(action, None);
+                } else if let Some(binding) = Binding::parse(value) {
+                    settings.shortcuts.set(action, Some(binding));
+                }
             }
             continue;
         }
@@ -296,11 +316,18 @@ pub fn write(path: &Path, settings: &Settings) -> std::io::Result<()> {
         auto_update
     );
     for action in Action::ALL {
-        text.push_str(&format!(
-            "shortcut.{} = {}\n",
-            action.id(),
-            settings.shortcuts.get(action).text()
-        ));
+        let key = settings
+            .shortcuts
+            .get(action)
+            .map(Binding::text)
+            .unwrap_or_default();
+        // an action without a key keeps an empty value, with no stray space.
+        let tail = if key.is_empty() {
+            String::new()
+        } else {
+            format!(" {key}")
+        };
+        text.push_str(&format!("shortcut.{} ={tail}\n", action.id()));
     }
     std::fs::write(path, text)
 }
@@ -336,7 +363,10 @@ mod tests {
              shortcut.basic = 1\n\
              shortcut.advanced = 2\n\
              shortcut.settings = command+Comma\n\
-             shortcut.theme = T\n"
+             shortcut.theme = T\n\
+             shortcut.save =\n\
+             shortcut.clear =\n\
+             shortcut.quit =\n"
         );
         std::fs::remove_dir_all(path.parent().unwrap()).ok();
     }
@@ -350,7 +380,10 @@ mod tests {
             .assign(Action::OpenFile, Binding::new(Key::F5));
         write(&path, &settings).unwrap();
         let again = read(&path);
-        assert_eq!(again.shortcuts.get(Action::OpenFile), Binding::new(Key::F5));
+        assert_eq!(
+            again.shortcuts.get(Action::OpenFile),
+            Some(Binding::new(Key::F5))
+        );
         std::fs::remove_dir_all(path.parent().unwrap()).ok();
     }
 
@@ -358,18 +391,38 @@ mod tests {
     fn a_key_in_use_changes_places() {
         let mut shortcuts = Shortcuts::default();
         let theme = shortcuts.get(Action::Theme);
-        // t is free, so it moves to open file and leaves theme without it? no:
         // open file takes t, and theme takes open file's old key.
         assert!(shortcuts.assign(Action::OpenFile, Binding::new(Key::T)));
-        assert_eq!(shortcuts.get(Action::OpenFile), Binding::new(Key::T));
-        assert_eq!(shortcuts.get(Action::Theme), Binding::with_command(Key::O));
+        assert_eq!(shortcuts.get(Action::OpenFile), Some(Binding::new(Key::T)));
+        assert_eq!(
+            shortcuts.get(Action::Theme),
+            Some(Binding::with_command(Key::O))
+        );
         assert_ne!(shortcuts.get(Action::Theme), theme);
         // no other action holds t.
         let holders = Action::ALL
             .into_iter()
-            .filter(|a| shortcuts.get(*a) == Binding::new(Key::T))
+            .filter(|a| shortcuts.get(*a) == Some(Binding::new(Key::T)))
             .count();
         assert_eq!(holders, 1);
+    }
+
+    #[test]
+    fn a_key_for_an_action_without_one_takes_nothing_from_the_others() {
+        let mut shortcuts = Shortcuts::default();
+        assert_eq!(shortcuts.get(Action::Save), None);
+        assert_eq!(shortcuts.get(Action::Quit), None);
+        // f9 is free: save takes it and the others stay as they were.
+        assert!(shortcuts.assign(Action::Save, Binding::new(Key::F9)));
+        assert_eq!(shortcuts.get(Action::Save), Some(Binding::new(Key::F9)));
+        assert_eq!(shortcuts.get(Action::Theme), Some(Binding::new(Key::T)));
+        // and one of the old keys can move to an unbound action.
+        assert!(shortcuts.assign(Action::Quit, Binding::with_command(Key::O)));
+        assert_eq!(shortcuts.get(Action::OpenFile), None);
+        assert_eq!(
+            shortcuts.get(Action::Quit),
+            Some(Binding::with_command(Key::O))
+        );
     }
 
     #[test]
