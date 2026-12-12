@@ -2,8 +2,6 @@
 
 use std::fmt;
 
-pub const INTEGRATED_ABS_GATE: f64 = -70.0;
-
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Verdict {
     Ok,

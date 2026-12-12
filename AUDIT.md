@@ -375,7 +375,7 @@ not a filter definition.
 | --- | --- | --- |
 | K-weighting shelf | **conforms** | `src/loudness/filter.rs`, `coefficients()`. The combined 4th order terms give the BS.1770-4 Table 1 shelf exactly: b = [1.53512485958697, -2.69169618940638, 1.19839281085285], a = [1.0, -1.69065929318241, 0.73248077421585] (checked by deconvolving the RLB stage: b1 = -5.761945908580321 + 2 x 1.5351248595869702 = -2.69169618940638, b2 = 1.19839281085285, a2 = 0.7252088884778705 / 0.99007225036621 = 0.73248077421585). 1 kHz gain +0.69 dB, unit test. |
 | RLB high pass | **conforms** | b = [1, -2, 1], f0 38.135 Hz, Q 0.5003, the same values as libebur128 and ffmpeg. |
-| absolute gate -70 LUFS | **conforms** | `ABSOLUTE_GATE`; silent file gives no blocks, which matches ffmpeg's -70.0 floor. |
+| absolute gate -70 LUFS | **conforms** | the gate is the -70 in the block weights; a silent file gives no blocks, which matches ffmpeg's -70.0 floor. |
 | relative gate -10 LU | **conforms** | `INTEGRATED_GATE`; -23 tone and stepped signals match ffmpeg within 0.1. |
 | block 400 ms, step 100 ms | **conforms** | `BLOCK_CHUNKS = 4`, `STEP_MS = 100`, 10 chunks per second. |
 | integrated loudness | **near conform** | right algorithm, wrong rounding: E1. |

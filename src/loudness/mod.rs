@@ -6,9 +6,6 @@ pub mod peak;
 
 use filter::KWeight;
 
-/// absolute gate, lufs.
-pub const ABSOLUTE_GATE: f64 = -70.0;
-
 /// relative gate for integrated loudness, lu.
 const INTEGRATED_GATE: f64 = -10.0;
 
