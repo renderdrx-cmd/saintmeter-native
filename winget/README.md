@@ -1,7 +1,9 @@
 # winget
 
 the three manifests for `winget install saintmeter`. they describe the windows
-setup at the release, so winget installs the same file the site links to.
+setup at the release, so winget installs the same file the site links to. they
+are in `manifests/`, because `winget validate` reads every file in the folder it
+is given and a readme there would stop it.
 
 | file | what it holds |
 | --- | --- |
@@ -21,8 +23,12 @@ and the silent switches `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`.
 ## check
 
 ```sh
-winget validate winget
+winget validate winget/manifests
 ```
+
+`winget install --manifest winget/manifests` is the same check with a real
+install, but it needs the `LocalManifestFiles` setting, which only an
+administrator can turn on.
 
 ## a new version
 
@@ -39,7 +45,7 @@ winget validate winget
    three files, `PackageVersion`, `InstallerUrl`, `InstallerSha256`,
    `DisplayVersion`, `ReleaseDate`, and the release notes lines.
    the package id, the publisher, the product code and the switches stay.
-4. `winget validate winget`. then put the three files in
+4. `winget validate winget/manifests`. then put the three files in
    `manifests/r/renderdrx-cmd/saintmeter/<version>/` of a fork of
    `microsoft/winget-pkgs` and open a pull request.
 
@@ -53,5 +59,3 @@ winget validate winget
   writes into the installed apps list. winget needs them to see a copy that was
   installed by hand.
 
-`winget install --manifest winget` needs the `LocalManifestFiles` setting, which
-only an administrator can turn on. `winget validate winget` does not.
